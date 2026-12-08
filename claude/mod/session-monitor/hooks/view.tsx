@@ -59,11 +59,22 @@ const AGENT_STATUS: Record<string, string> = {
   idle: '閒置',
 }
 
-/** The countdown to the next refresh, by ticks left: a full circle that empties a quarter a second. */
-const COUNTDOWN = ['○', '◔', '◑', '◕', '●'] as const
+/**
+ * The countdown to the next refresh, by ticks left: a ring that thins a step a
+ * second. All five come from one face (Segoe UI Symbol on Windows), so the
+ * button keeps its size; the pie marks did not, as a desktop draws ● and ○ in
+ * the CJK face, a full em wide, and the quarters in a narrower fallback face.
+ */
+const COUNTDOWN = ['🞅', '🞆', '🞇', '🞈', '🞉'] as const
+/**
+ * A terminal gives every mark one cell, so the pies keep their size there;
+ * its fonts lack the rings, which come out wider than a cell.
+ */
+const TERMINAL_COUNTDOWN = ['○', '◔', '◑', '◕', '●'] as const
 
-function countdownMark(left: number): string {
-  return COUNTDOWN[Math.min(COUNTDOWN.length, Math.max(1, Math.round(left))) - 1] ?? '●'
+function countdownMark(left: number, isTerminal: boolean): string {
+  const marks = isTerminal ? TERMINAL_COUNTDOWN : COUNTDOWN
+  return marks[Math.min(marks.length, Math.max(1, Math.round(left))) - 1] ?? marks[4]
 }
 
 /** The seat the pane was last drawn in; unknown after a reload. */
@@ -429,7 +440,7 @@ export function drawPane(on: On): void {
           <Box flexDirection="row" columnGap={1}>
             <Button
               key="refresh"
-              label={`${countdownMark(left)} 重新整理`}
+              label={`${countdownMark(left, e.surface === 'terminal')} 重新整理`}
               dimColor
               onPress={() => beat($)}
             />
