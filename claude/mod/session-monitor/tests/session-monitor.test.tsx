@@ -204,13 +204,43 @@ test('the turn-end list settles a shell that finished unseen', async ($, on) => 
   await ui.unmount()
 })
 
-test('the refresh button counts down to the next refresh, a quarter circle a second', async ($, on) => {
+test('the refresh button counts down to the next refresh, a ring that thins a step a second', async ($, on) => {
   const { clock } = engine(on)
   await startWithShell($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const mark = async () => (await ui.find({ key: 'refresh' }))?.text
   // The shell's time is reckoned at the last refresh: 0s at the start, 5s after the next.
   const shellTime = async (text: string) => Boolean(await ui.find({ type: 'Text', text }))
+
+  expect(await mark()).toBe('🞉 重新整理')
+  await clock.advance(1_000)
+  expect(await mark()).toBe('🞈 重新整理')
+  await clock.advance(1_000)
+  expect(await mark()).toBe('🞇 重新整理')
+  await clock.advance(1_000)
+  expect(await mark()).toBe('🞆 重新整理')
+  await clock.advance(1_000)
+  expect(await mark()).toBe('🞅 重新整理')
+  expect(await shellTime('0s')).toBe(true)
+
+  // The fifth second refreshes, and the count starts again.
+  await clock.advance(1_000)
+  expect(await mark()).toBe('🞉 重新整理')
+  expect(await shellTime('5s')).toBe(true)
+
+  // A refresh asked for between starts it again too.
+  await clock.advance(2_000)
+  expect(await mark()).toBe('🞇 重新整理')
+  await ui.press({ key: 'refresh' })
+  expect(await mark()).toBe('🞉 重新整理')
+  await ui.unmount()
+})
+
+test('a terminal counts down with the pie marks, one cell each', async ($, on) => {
+  const { clock } = engine(on)
+  await startWithShell($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const mark = async () => (await ui.find({ key: 'refresh' }))?.text
 
   expect(await mark()).toBe('● 重新整理')
   await clock.advance(1_000)
@@ -221,18 +251,6 @@ test('the refresh button counts down to the next refresh, a quarter circle a sec
   expect(await mark()).toBe('◔ 重新整理')
   await clock.advance(1_000)
   expect(await mark()).toBe('○ 重新整理')
-  expect(await shellTime('0s')).toBe(true)
-
-  // The fifth second refreshes, and the count starts again.
-  await clock.advance(1_000)
-  expect(await mark()).toBe('● 重新整理')
-  expect(await shellTime('5s')).toBe(true)
-
-  // A refresh asked for between starts it again too.
-  await clock.advance(2_000)
-  expect(await mark()).toBe('◑ 重新整理')
-  await ui.press({ key: 'refresh' })
-  expect(await mark()).toBe('● 重新整理')
   await ui.unmount()
 })
 
