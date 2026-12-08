@@ -1,0 +1,472 @@
+import type { On } from 'claude-code'
+
+import type { SessionRecord, Snapshot } from '../types'
+import { beat, editHidden, markRead } from './heartbeat'
+import { isNotifyAllowed, setDiscordOn } from './notify'
+import {
+  ONLINE_MS,
+  readCountdown,
+  readDiscordOn,
+  readHidden,
+  readSeen,
+  readShowHidden,
+  readSnapshot,
+  writeShowHidden,
+} from './state'
+import { WAITING_FOR, ago, baseName, clockTime } from './util'
+
+/** The pane's id and its tab's title. */
+export const PANE = 'session-monitor'
+export const TITLE = 'Sessions'
+
+/**
+ * `busy`: a turn runs, or only background work does.
+ * `limited`: idle, its last turn stopped on the usage limit, until that lifts.
+ * `unread`: idle, with a finished turn the person has not marked read.
+ * `idle`: doing nothing at all.
+ */
+type Phase = 'busy' | 'waiting' | 'limited' | 'unread' | 'idle' | 'quiet'
+type Row = SessionRecord & { phase: Phase }
+
+/** How a row is drawn: its mark, its word, its color, and whether faint. */
+type Look = { dot: string; word: string; color?: string; isFaint?: true }
+
+/**
+ * Each state's mark, its word, and the list's sections in the order the person
+ * deals with them. Every state on the list has its color, idle green; a session
+ * gone quiet is drawn faint.
+ */
+const PHASE: Record<Phase, Look> = {
+  waiting: { dot: '●', word: '等你回應', color: 'warning' },
+  limited: { dot: '●', word: '額度用完', color: 'error' },
+  unread: { dot: '●', word: '未讀', color: 'suggestion' },
+  busy: { dot: '●', word: '執行中', color: 'claude' },
+  quiet: { dot: '◌', word: '沒有回應', color: 'inactive', isFaint: true },
+  idle: { dot: '●', word: '閒置', color: 'success' },
+}
+
+/** A hidden session, whatever its state, is drawn faint and without color. */
+function hiddenLook(phase: Phase): Look {
+  return { dot: '○', word: PHASE[phase].word, isFaint: true }
+}
+const ORDER: readonly Phase[] = ['waiting', 'limited', 'unread', 'busy', 'quiet', 'idle']
+
+/** A subagent's state; running, the usual one, goes unsaid. */
+const AGENT_STATUS: Record<string, string> = {
+  pending: '排隊中',
+  running: '',
+  waiting: '等待中',
+  idle: '閒置',
+}
+
+/** The countdown to the next refresh, by ticks left: a full circle that empties a quarter a second. */
+const COUNTDOWN = ['○', '◔', '◑', '◕', '●'] as const
+
+function countdownMark(left: number): string {
+  return COUNTDOWN[Math.min(COUNTDOWN.length, Math.max(1, Math.round(left))) - 1] ?? '●'
+}
+
+/** The seat the pane was last drawn in; unknown after a reload. */
+let lastPlacement: string | undefined
+
+/** Whether the pane was last drawn in a seat with room for its buttons (not a widget). */
+export function isPaneFull(): boolean {
+  return lastPlacement === 'dock' || lastPlacement === 'inline' || lastPlacement === 'full'
+}
+
+/** Whether the session's last turn stopped on the usage limit; the next turn clears it. */
+function wasLimited(s: SessionRecord): boolean {
+  return s.limitedAt > 0 && s.limitedAt >= s.turnStartedAt
+}
+
+/**
+ * The live sessions `keep` picks, section by section, the most recently used
+ * first within each. A session is unread when it finished a turn after the
+ * person last sent it a prompt or marked it read; one the usage limit stopped
+ * is unread once the limit lifts.
+ */
+function rowsOf(
+  snap: Snapshot,
+  seen: Readonly<Record<string, number>>,
+  keep: (id: string) => boolean,
+): Row[] {
+  return snap.sessions
+    .filter(s => !s.endedAt && keep(s.id))
+    .map((s): Row => {
+      const seenAt = Math.max(seen[s.id] ?? 0, s.lastPromptAt)
+      const isLimited = wasLimited(s) && (s.limitResetsAt === 0 || snap.now < s.limitResetsAt)
+      // Idle means doing nothing at all: background work still running counts as running.
+      const isWorking = s.tasks.length + s.agents.length > 0
+      // A reply to the person is unread as it ends; a turn a task's notice
+      // started (a phase of a longer run, say) only once nothing else runs.
+      const isUnread = s.repliedAt > seenAt || (s.finishedAt > seenAt && !isWorking)
+      const phase: Phase =
+        snap.now - s.lastSeen > ONLINE_MS
+          ? 'quiet'
+          : s.status === 'idle' && isLimited
+            ? 'limited'
+            : s.status === 'idle' && isUnread
+              ? 'unread'
+              : s.status === 'idle' && isWorking
+                ? 'busy'
+                : s.status
+      return { ...s, phase }
+    })
+    .sort(
+      (a, b) =>
+        ORDER.indexOf(a.phase) - ORDER.indexOf(b.phase) ||
+        Math.max(b.lastPromptAt, b.startedAt) - Math.max(a.lastPromptAt, a.startedAt),
+    )
+}
+
+function countsOf(rows: readonly Row[]) {
+  const n = (p: Phase) => rows.filter(r => r.phase === p).length
+  return {
+    waiting: n('waiting'),
+    limited: n('limited'),
+    /** When the last of the limits that stopped a session lifts; 0 when none says. */
+    limitLiftsAt: Math.max(0, ...rows.filter(r => r.phase === 'limited').map(r => r.limitResetsAt)),
+    unread: n('unread'),
+    busy: n('busy'),
+    quiet: n('quiet'),
+    idle: n('idle'),
+    background: rows
+      .filter(r => r.phase !== 'quiet')
+      .reduce((sum, r) => sum + r.tasks.length + r.agents.length, 0),
+  }
+}
+type Counts = ReturnType<typeof countsOf>
+
+/** The first line: what wants the person, `1 個等你回應、2 個未讀`. */
+function leadOf(c: Counts): string {
+  const parts = [
+    c.waiting > 0 ? `${c.waiting} 個等你回應` : '',
+    c.unread > 0 ? `${c.unread} 個未讀` : '',
+  ].filter(Boolean)
+  return parts.length > 0 ? parts.join('、') : '沒有 session 在等你'
+}
+
+/** The lead's color: amber while one waits, blue while one is unread. */
+function leadColor(c: Counts): string | undefined {
+  return c.waiting > 0 ? PHASE.waiting.color : c.unread > 0 ? PHASE.unread.color : undefined
+}
+
+/**
+ * The first line and the one beneath it. While the usage limit stops a
+ * session the limit leads, in red: every session on the account waits on it.
+ */
+function headlineOf(c: Counts): { text: string; color?: string; sub: string } {
+  if (c.limited > 0) {
+    const lifts = c.limitLiftsAt > 0 ? `，${clockTime(c.limitLiftsAt)} 恢復` : ''
+    const sub = c.waiting + c.unread > 0 ? leadOf(c) : ''
+    return { text: `額度用完${lifts}`, color: PHASE.limited.color, sub }
+  }
+  return { text: leadOf(c), color: leadColor(c), sub: '' }
+}
+
+/** The rest, `另外 1 個執行中、2 個閒置，背景程序 3 個`, for the glance and the text. */
+function restOf(c: Counts): string {
+  const parts = [
+    c.busy > 0 ? `${c.busy} 個執行中` : '',
+    c.quiet > 0 ? `${c.quiet} 個沒有回應` : '',
+    c.idle > 0 ? `${c.idle} 個閒置` : '',
+  ].filter(Boolean)
+  const isAfterLead = c.waiting + c.unread > 0
+  const sessions = parts.length > 0 ? `${isAfterLead ? '另外 ' : ''}${parts.join('、')}` : ''
+  const background = c.background > 0 ? `背景程序 ${c.background} 個` : ''
+  return [sessions, background].filter(Boolean).join('，')
+}
+
+/** The session's title; its folder is on the line below. */
+function nameOf(r: SessionRecord): string {
+  // An older version could take a lone tag the app put before the prompt.
+  const title = /^<[^>]*>$/.test(r.title) ? '' : r.title
+  return title || `未命名 (${r.id.slice(0, 8)})`
+}
+
+/** The one fact about the row's state worth reading, beside its folder. */
+function factOf(r: Row, now: number): string {
+  switch (r.phase) {
+    case 'waiting':
+      return WAITING_FOR[r.waitingFor ?? ''] ?? '等你回應'
+    case 'busy':
+      // Its turn has ended; only its background work runs.
+      if (r.status === 'idle') return '背景執行中'
+      return r.turnStartedAt > 0 ? `已跑 ${ago(now - r.turnStartedAt)}` : ''
+    case 'limited':
+      return r.limitResetsAt > 0 ? `${clockTime(r.limitResetsAt)} 恢復` : ''
+    case 'unread':
+    case 'idle':
+      if (wasLimited(r)) return '額度已恢復'
+      return r.finishedAt > 0 ? `${clockTime(r.finishedAt)} 跑完` : ''
+    case 'quiet':
+      return `${ago(now - r.lastSeen)} 前最後回報`
+  }
+}
+
+/** A row's background shells and subagents, each with what to say after it. */
+function jobsOf(r: Row, now: number) {
+  return [
+    ...r.tasks.map(t => ({ id: t.id, kind: t.kind, label: t.label, note: ago(now - t.startedAt) })),
+    ...r.agents.map(a => {
+      const status = AGENT_STATUS[a.status] ?? a.status
+      return {
+        id: a.id,
+        kind: a.type,
+        label: a.label,
+        note: `${status ? `${status} ` : ''}${ago(now - a.startedAt)}`,
+      }
+    }),
+  ]
+}
+
+/** The pane's picture as plain text, for a surface that has no panes. */
+export function summaryText(
+  snap: Snapshot,
+  hiddenIds: readonly string[],
+  seen: Readonly<Record<string, number>>,
+): string {
+  const isHidden = new Set(hiddenIds)
+  const rows = rowsOf(snap, seen, id => !isHidden.has(id))
+  if (rows.length === 0) return emptyText(hiddenIds.length)
+  const c = countsOf(rows)
+  const rest = restOf(c)
+  const head = headlineOf(c)
+  const lines = [`${[head.text, head.sub, rest].filter(Boolean).join('。')}。`]
+  for (const phase of ORDER) {
+    const members = rows.filter(r => r.phase === phase)
+    if (members.length === 0) continue
+    lines.push('', PHASE[phase].word)
+    for (const r of members) {
+      const fact = factOf(r, snap.now)
+      lines.push(`- ${nameOf(r)} (${baseName(r.cwd)})${fact ? `：${fact}` : ''}`)
+      for (const job of jobsOf(r, snap.now)) lines.push(`    ${job.kind}: ${job.label} (${job.note})`)
+    }
+  }
+  return lines.join('\n')
+}
+
+function emptyText(hiddenCount: number): string {
+  return `沒有要顯示的 session${hiddenCount > 0 ? `，已隱藏 ${hiddenCount} 個` : ''}。`
+}
+
+/** Draws the pane: a glance as the desktop app's widget, the full list anywhere else. */
+export function drawPane(on: On): void {
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text, Button } = $.ui.resolve(e)
+    lastPlacement = e.props.placement
+    const snap = await readSnapshot($)
+    const hiddenIds = await readHidden($)
+    const seen = await readSeen($)
+    const isHidden = new Set(hiddenIds)
+    const rows = rowsOf(snap, seen, id => !isHidden.has(id))
+    const hiddenRows = rowsOf(snap, seen, id => isHidden.has(id))
+    const c = countsOf(rows)
+    const head = headlineOf(c)
+
+    // The glance: what wants the person, then the first of them by name.
+    if (e.props.placement === 'widget') {
+      const urgent = rows.find(r => r.phase === 'waiting' || r.phase === 'unread')
+      const second =
+        head.sub || (urgent ? `${PHASE[urgent.phase].word}：${nameOf(urgent)}` : restOf(c))
+      return (
+        <Box flexDirection="column">
+          <Text weight="semibold" color={head.color}>
+            {head.text}
+          </Text>
+          {second ? (
+            <Text dimColor wrap="truncate-end">
+              {second}
+            </Text>
+          ) : null}
+          <Text dimColor>輸入 /session-monitor 展開</Text>
+        </Box>
+      )
+    }
+
+    /** One session: its name and buttons, then its folder and its state's one fact. */
+    const rowOf = (r: Row, isHiddenPage: boolean) => {
+      const look = isHiddenPage ? hiddenLook(r.phase) : PHASE[r.phase]
+      const fact = factOf(r, snap.now)
+      // What it waits on, or when the limit lifts, keeps its state's color.
+      const isLoud = !isHiddenPage && (r.phase === 'waiting' || r.phase === 'limited')
+      const jobs = jobsOf(r, snap.now)
+      return (
+        <Box key={`row:${r.id}`} flexDirection="column">
+          <Box flexDirection="row" justifyContent="space-between" columnGap={1}>
+            {/* minWidth 0 lets a long name shrink and truncate instead of pushing the buttons off. */}
+            <Box flexShrink={1} minWidth={0} overflow="hidden">
+              <Text wrap="truncate-end">
+                <Text color={look.color} dimColor={!look.color}>
+                  {look.dot}{' '}
+                </Text>
+                <Text weight={look.isFaint ? 'regular' : 'semibold'} dimColor={look.isFaint}>
+                  {nameOf(r)}
+                </Text>
+              </Text>
+            </Box>
+            <Box flexDirection="row" flexShrink={0} columnGap={1}>
+              {isHiddenPage ? (
+                <Button
+                  key={`unhide:${r.id}`}
+                  label="放回清單"
+                  onPress={() => editHidden($, list => list.filter(id => id !== r.id))}
+                />
+              ) : null}
+              {!isHiddenPage && r.phase === 'unread' ? (
+                <Button
+                  key={`read:${r.id}`}
+                  label="已讀"
+                  onPress={() => markRead($, r.id, r.finishedAt)}
+                />
+              ) : null}
+              {/* Only a session doing nothing at all can be hidden: one that waits, is
+                  unread or runs still wants the person, and one gone quiet is forgotten
+                  on its own. */}
+              {isHiddenPage || r.phase !== 'idle' ? null : (
+                <Button
+                  key={`hide:${r.id}`}
+                  label="隱藏"
+                  dimColor
+                  onPress={() =>
+                    editHidden($, list => (list.includes(r.id) ? list : [...list, r.id]))
+                  }
+                />
+              )}
+            </Box>
+          </Box>
+          <Box flexDirection="row" justifyContent="space-between" columnGap={2} paddingLeft={2}>
+            <Box flexShrink={1} minWidth={0} overflow="hidden">
+              <Text dimColor wrap="truncate-end">
+                {baseName(r.cwd)}
+              </Text>
+            </Box>
+            <Box flexDirection="row" flexShrink={0} columnGap={1}>
+              {/* Out of its section, on the hidden page, a row says its state itself. */}
+              {isHiddenPage ? (
+                <Text color={look.color} dimColor={!look.color}>
+                  {look.word}
+                </Text>
+              ) : null}
+              {fact ? (
+                <Text tabular color={isLoud ? look.color : undefined} dimColor={!isLoud}>
+                  {fact}
+                </Text>
+              ) : null}
+            </Box>
+          </Box>
+          {jobs.map((job, i) => (
+            <Box
+              key={`job:${r.id}:${job.id}`}
+              flexDirection="row"
+              justifyContent="space-between"
+              columnGap={2}
+              paddingLeft={2}
+            >
+              <Box flexShrink={1} minWidth={0} overflow="hidden">
+                <Text wrap="truncate-end">
+                  <Text dimColor>{i === jobs.length - 1 ? '└ ' : '├ '}</Text>
+                  <Text dimColor>{job.kind}</Text> {job.label}
+                </Text>
+              </Box>
+              <Box flexShrink={0}>
+                <Text dimColor tabular>
+                  {job.note}
+                </Text>
+              </Box>
+            </Box>
+          ))}
+        </Box>
+      )
+    }
+
+    const width = Math.max(20, e.props.bodyColumns)
+
+    // The hidden sessions have a page of their own. Looking at it changes
+    // nothing: only a row's own button there puts a session back on the list.
+    if (await readShowHidden($)) {
+      return (
+        <Box flexDirection="column" width={width} rowGap="md">
+          <Box flexDirection="column">
+            <Box flexDirection="row" justifyContent="space-between" columnGap={2}>
+              <Box flexShrink={1} minWidth={0} overflow="hidden">
+                <Text size="heading" weight="semibold" wrap="truncate-end">
+                  已隱藏 ({hiddenRows.length})
+                </Text>
+              </Box>
+              <Box flexShrink={0}>
+                <Button key="back" label="返回" onPress={() => writeShowHidden($, false)} />
+              </Box>
+            </Box>
+            <Text dimColor>開始跑新一輪的 session 會自動回到清單。</Text>
+          </Box>
+          {hiddenRows.length === 0 ? (
+            <Text dimColor>沒有隱藏的 session。</Text>
+          ) : (
+            <Box flexDirection="column" rowGap="sm">
+              {hiddenRows.map(r => rowOf(r, true))}
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
+    // Read here, past the widget, so only the full pane redraws each second.
+    const left = await readCountdown($)
+    const isDiscordOn = await readDiscordOn($)
+
+    return (
+      <Box flexDirection="column" width={width} rowGap="md">
+        <Box flexDirection="column" rowGap="sm">
+          <Box flexDirection="column">
+            <Text size="heading" weight="semibold" color={head.color}>
+              {snap.now === 0 ? '讀取中…' : head.text}
+            </Text>
+            {head.sub ? <Text dimColor>{head.sub}</Text> : null}
+          </Box>
+          {/* The buttons always on their own line below the headline, so
+              neither covers the other and nothing jumps as the countdown turns. */}
+          <Box flexDirection="row" columnGap={1}>
+            <Button
+              key="refresh"
+              label={`${countdownMark(left)} 重新整理`}
+              dimColor
+              onPress={() => beat($)}
+            />
+            {/* Always there, so the row never shifts: 0 when nothing is hidden. */}
+            <Button
+              key="hidden-list"
+              label={`已隱藏 (${hiddenRows.length})`}
+              dimColor
+              onPress={() => writeShowHidden($, true)}
+            />
+            {/* One switch for every session; with the mod's option off there is none. */}
+            {isNotifyAllowed() ? (
+              <Button
+                key="discord"
+                label={isDiscordOn ? 'Discord 通知：開' : 'Discord 通知：關'}
+                dimColor
+                onPress={() => setDiscordOn($, !isDiscordOn)}
+              />
+            ) : null}
+          </Box>
+        </Box>
+        {snap.now > 0 && rows.length === 0 ? (
+          <Text dimColor>{emptyText(hiddenRows.length)}</Text>
+        ) : null}
+        {ORDER.map(phase => {
+          const members = rows.filter(r => r.phase === phase)
+          if (members.length === 0) return null
+          return (
+            <Box key={`group:${phase}`} flexDirection="column" rowGap="sm">
+              <Text dimColor weight="semibold" size="footnote">
+                {PHASE[phase].word} {members.length}
+              </Text>
+              {members.map(r => rowOf(r, false))}
+            </Box>
+          )
+        })}
+      </Box>
+    )
+  })
+}
