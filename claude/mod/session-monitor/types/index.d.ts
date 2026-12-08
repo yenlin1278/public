@@ -1,0 +1,99 @@
+/** One piece of background work a session started that still runs: a shell, a monitor, a workflow. */
+export type BgTask = {
+  id: string
+  /** `shell`, `monitor`, `workflow`, or the engine's own word. */
+  kind: string
+  /** What it is, in a few words: the call's description, else its command. */
+  label: string
+  startedAt: number
+}
+
+/** One subagent or teammate of a session that has not finished, as `$.agent.list()` gave it. */
+export type BgAgent = {
+  id: string
+  type: string
+  label: string
+  status: string
+  startedAt: number
+}
+
+/** What a session keeps about itself between hooks. */
+export type LocalInfo = {
+  /** The first prompt the person typed, cut short: the session's name in the pane. */
+  title: string
+  startedAt: number
+  /** When the person last sent a prompt here; 0 before the first. */
+  lastPromptAt: number
+  status: 'busy' | 'waiting' | 'idle'
+  waitingFor?: string
+  /** When a turn that ran here last ended; absent before the first. */
+  finishedAt?: number
+  /**
+   * When a turn that answered the person last ended: one with a prompt of
+   * theirs since the turn before. Absent before the first.
+   */
+  repliedAt?: number
+  /** When the last turn here started; absent before the first. */
+  turnStartedAt?: number
+  /** When a turn here last stopped on the usage limit; absent before. */
+  limitedAt?: number
+  /** When that limit lifts, from the rate-limit window; 0 when unknown. */
+  limitResetsAt?: number
+}
+
+/** One session's entry in the shared store, written by that session alone. */
+export type SessionRecord = {
+  id: string
+  cwd: string
+  title: string
+  startedAt: number
+  /** The session's last heartbeat. */
+  lastSeen: number
+  lastPromptAt: number
+  /** When the session last finished a turn; 0 before the first. */
+  finishedAt: number
+  /**
+   * When the session last finished a turn that answered the person's prompt,
+   * not one a finished task's notice started; 0 before the first. An older
+   * version's record, which lacks it, counts every finish.
+   */
+  repliedAt: number
+  /** When the session last started a turn; 0 before the first. */
+  turnStartedAt: number
+  /** When a turn last stopped on the usage limit; 0 if none has. A later turn start clears it. */
+  limitedAt: number
+  /** When that limit lifts; 0 when unknown. */
+  limitResetsAt: number
+  status: 'busy' | 'waiting' | 'idle'
+  waitingFor?: string
+  /** Set by the session as it ends; the next heartbeat anywhere removes the record. */
+  endedAt?: number
+  tasks: BgTask[]
+  agents: BgAgent[]
+}
+
+/** What the pane draws: every live session the store holds, read at `now`. */
+export type Snapshot = {
+  now: number
+  sessions: SessionRecord[]
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'session-monitor': {
+      tasks: Shaped<BgTask[]>
+      local: Shaped<LocalInfo>
+      snapshot: Shaped<Snapshot>
+      /** The ids of the sessions the person hid from the pane. */
+      hidden: string[]
+      /** By session id, the finish the person marked read. */
+      seen: Record<string, number>
+      /** Whether this session's pane shows its page of hidden sessions. */
+      showHidden: boolean
+      /** The ticks left before this session's next beat, which the pane counts down. */
+      countdown: number
+      /** Whether Discord is told, mirrored from the shared store for the pane's button. */
+      discordOn: boolean
+    }
+  }
+}

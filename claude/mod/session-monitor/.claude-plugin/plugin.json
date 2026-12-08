@@ -1,0 +1,14 @@
+{
+  "name": "session-monitor",
+  "version": "0.1.0",
+  "description": "A pane listing every live Claude Code session on this machine, its state, and its background shells and subagents",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "discordNotify": {
+      "type": "boolean",
+      "title": "Discord 通知",
+      "description": "一輪做完、等你回應、用量額度用完時，送訊息到 ~/.claude/discord_webhook.url 裡的 Discord webhook。檔案不存在就不送。",
+      "default": true
+    }
+  }
+}
