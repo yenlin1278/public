@@ -58,6 +58,9 @@ const resting = { ...done, id: 'S-rest', cwd: 'C:/work/rest', title: 'resting on
 /** A session silent for ten minutes: forgotten. */
 const lost = { ...quiet, id: 'S-lost', title: 'long lost', lastSeen: NOW - 600_000 }
 
+/** Where the windowless launcher is built, in the mod's data folder. */
+const LAUNCHER = 'C:\\data\\quiet-1.exe'
+
 // Nothing sits beneath the plugin: these hooks stand for the engine.
 function engine(
   on: On,
@@ -68,6 +71,7 @@ function engine(
     rateLimits = [],
     webhook,
     agy,
+    windows,
   }: {
     isPlaced?: boolean
     transcript?: string
@@ -77,8 +81,14 @@ function engine(
     webhook?: string
     /** What `agy usage` prints; agy cannot start when left out. */
     agy?: string
+    /**
+     * A Windows machine: its C# compiler there unless `csc` is false, the
+     * launcher built already when `built`, agy on the PATH unless `agyOnPath` is false.
+     */
+    windows?: { csc?: boolean; built?: boolean; agyOnPath?: boolean }
   } = {},
 ) {
+  let isBuilt = windows?.built === true
   /** The commands the mod ran, each by its argv. */
   const runs: (readonly string[])[] = []
   const opens: unknown[] = []
@@ -99,9 +109,12 @@ function engine(
   // The session's state as the engine last reported it.
   let state: { status: 'busy' | 'waiting' | 'idle'; waitingFor?: string } = { status: 'busy' }
   on('session.info', () => ({ value: { transcriptPath, state } }))
-  on('fs.stat', () => ({
-    value: { kind: 'file' as const, size: (transcript ?? '').length, mtimeMs: NOW, isLink: false },
-  }))
+  on('fs.stat', (_, e) => {
+    if (windows && e.path === LAUNCHER && !isBuilt) return { deny: 'no such file' }
+    if (windows && e.path.endsWith('csc.exe') && windows.csc === false) return { deny: 'no such file' }
+    return { value: { kind: 'file' as const, size: (transcript ?? '').length, mtimeMs: NOW, isLink: false } }
+  })
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: 'C:\\data' } }))
   on('fs.read', (_, e) => {
     // The engine writes the path with the platform's own slashes.
     if (e.path.replace(/\\/g, '/') === 'C:/Users/me/.claude/discord_webhook.url') {
@@ -110,7 +123,11 @@ function engine(
     const from = e.offset ?? 0
     return { value: (transcript ?? '').slice(from, from + (e.length ?? Infinity)) }
   })
-  on('env.get', (_, e) => ({ value: e.name === 'USERPROFILE' ? 'C:/Users/me' : undefined }))
+  const vars: Record<string, string> = {
+    USERPROFILE: 'C:/Users/me',
+    ...(windows ? { WINDIR: 'C:\\Windows', LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' } : {}),
+  }
+  on('env.get', (_, e) => ({ value: vars[e.name] }))
   on('http.fetch', (_, e) => {
     const body = JSON.parse(String(e.init?.body ?? '{}'))
     posts.push({ url: e.url, content: body.content, allowed_mentions: body.allowed_mentions })
@@ -141,12 +158,23 @@ function engine(
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('session.usage', () => ({ value: { startedAt: NOW, context: { window: 200_000 }, rateLimits } }))
   on('session.measure', (_, e) => ({ changed: e.changed }))
+  const exited = (exitCode: number, stdout = '') => ({
+    value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+  })
   on('process.run', (_, e) => {
     runs.push(e.argv)
-    if (agy === undefined) return { deny: 'not found' }
-    return {
-      value: { exitCode: 0, stdout: agy, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+    const [program, ...rest] = e.argv
+    if (program?.endsWith('csc.exe')) {
+      isBuilt = true
+      return exited(0)
     }
+    // The launcher answers 127 for a program it cannot start.
+    if (program === LAUNCHER) {
+      const isFound = agy !== undefined && (rest[0] !== 'agy' || windows?.agyOnPath !== false)
+      return isFound ? exited(0, agy) : exited(127)
+    }
+    if (agy === undefined) return { deny: 'not found' }
+    return exited(0, agy)
   })
   return { opens, closes, clock, posts, runs }
 }
@@ -173,6 +201,12 @@ const RUN = {
   origin: { kind: 'composer' },
   presentation: { isFullscreen: false, columns: 100 },
 } as const
+
+/** This session, opened with no background work, and its pane. */
+async function startQuiet($: Engine) {
+  await $.session.start({ cwd: 'C:/work/mod', surface: 'desktop', isInteractive: true })
+  return $.command.run(RUN)
+}
 
 async function startWithShell($: Engine) {
   await $.session.start({ cwd: 'C:/work/mod', surface: 'desktop', isInteractive: true })
@@ -483,7 +517,7 @@ test('a session that finished is unread until it is marked read', async ($, on) 
 
 test('this session is unread once its turn ends, and read again after a prompt', async ($, on) => {
   engine(on)
-  await startWithShell($)
+  await startQuiet($)
   await $.session.state({ status: 'busy' })
 
   // While its turn runs, the row says for how long.
@@ -526,7 +560,7 @@ test('a turn the usage limit stopped shows a red light until the limit lifts', a
   const { clock } = engine(on, {
     rateLimits: [{ kind: 'five_hour', percentUsed: 100, resetsAt: new Date(LIFTS).toISOString() }],
   })
-  await startWithShell($)
+  await startQuiet($)
   await failTurn($)
 
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -551,7 +585,7 @@ test('a turn the usage limit stopped shows a red light until the limit lifts', a
 
 test('an API error with quota left is an ordinary finish; a rate-limit failure is a limit', async ($, on) => {
   const { clock } = engine(on, { rateLimits: [{ kind: 'five_hour', percentUsed: 40 }] })
-  await startWithShell($)
+  await startQuiet($)
   await failTurn($)
 
   // The quota section is always there; no word of a limit is.
@@ -671,15 +705,16 @@ async function noticeTurn($: Engine, clock: { advance: (ms: number) => Promise<u
   await $.session.state({ status: 'idle' })
 }
 
-test('a phase of a longer run that Claude answers is not unread until the run ends', async ($, on) => {
+test('a session is not unread while its background work runs, even after replying to the person', async ($, on) => {
   const { clock } = engine(on)
   await startWithShell($)
 
-  // The person's turn answered them: unread at once, though the run goes on.
+  // The person's turn answered them, but the run it started goes on: still running.
   await startRun($, clock)
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: '未讀 1' })).toBeTruthy()
-  await ui.press({ key: 'read:S-self' })
+  expect(await ui.find({ type: 'Text', text: /未讀/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: '執行中 1' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: '背景執行中' })).toBeTruthy()
   await ui.unmount()
 
   // A phase ends; Claude's turn about it ends while the run goes on: not done yet.
@@ -701,14 +736,24 @@ test('a phase of a longer run that Claude answers is not unread until the run en
   await ui.unmount()
 })
 
-test('a reply the person has not read stays unread through the turns about phases', async ($, on) => {
+test('a reply the person has not read is unread as soon as its background work ends', async ($, on) => {
   const { clock } = engine(on)
   await startWithShell($)
   await startRun($, clock)
-  await noticeTurn($, clock, PHASE_DONE)
 
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /未讀/ })).toBeFalsy()
+  await ui.unmount()
+
+  // The run ends, before any turn about it: the reply is unread now, not lost.
+  await $.prompt.submit({
+    text: `<task-notification>${RUN_DONE}</task-notification>`,
+    origin: { kind: 'task-notification' },
+    wait: false,
+  })
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: '未讀 1' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /背景執行中/ })).toBeFalsy()
   await ui.unmount()
 })
 
@@ -727,14 +772,27 @@ test('Discord hears once of a finished reply, a wait and a limit, through the we
   // What happened before the session was watched is not told.
   expect(posts).toHaveLength(0)
 
-  // The person's turn ends while a shell still runs: a reply whose work runs on.
+  // The person's turn ends while a shell still runs: not done yet, nothing told.
   await clock.advance(1_000)
   await $.prompt.submit({ text: 'build the report', origin: { kind: 'composer' }, wait: false })
   await $.session.state({ status: 'busy' })
   await clock.advance(1_000)
   await $.session.state({ status: 'idle' })
   await told($)
-  expect(posts.map(p => p.content)).toEqual(['⏳ Claude 回覆完成，背景還在跑：build the report（1 個背景程序）'])
+  expect(posts).toHaveLength(0)
+
+  // The shell reports back finished: the turn about it is awaited, not told twice.
+  await $.prompt.submit({
+    text: '<task-notification><task-id>b1</task-id><status>completed</status></task-notification>',
+    origin: { kind: 'task-notification' },
+    wait: false,
+  })
+  await told($)
+  expect(posts).toHaveLength(0)
+  // No turn comes of it: the held finish tells itself half a minute on.
+  await clock.advance(31_000)
+  await told($)
+  expect(posts.map(p => p.content)).toEqual(['✅ Claude 任務完成：build the report'])
   expect(posts[0]?.url).toBe(HOOK_URL)
   // A title never pings anyone.
   expect(posts[0]?.allowed_mentions).toEqual({ parse: [] })
@@ -760,29 +818,27 @@ test('Discord hears once of a finished reply, a wait and a limit, through the we
 test('Discord hears of a run of phases only once the run ends', async ($, on) => {
   const { clock, posts } = engine(on, { webhook: HOOK_URL })
   await startWithShell($)
+  // The reply that started the run ends while the run goes on: nothing told.
   await startRun($, clock)
   await told($)
-  expect(posts).toHaveLength(1)
+  expect(posts).toHaveLength(0)
 
   // A phase ends and Claude answers it while the run goes on: nothing told.
   await noticeTurn($, clock, PHASE_DONE)
   await told($)
-  expect(posts).toHaveLength(1)
+  expect(posts).toHaveLength(0)
 
-  // The run ends, and so does the turn about it.
+  // The run ends, and so does the turn about it: one message for all of it.
   await noticeTurn($, clock, RUN_DONE)
   await told($)
-  // The reply that started the run said its work runs on; the run's end is done.
-  expect(posts.map(p => p.content)).toEqual([
-    '⏳ Claude 回覆完成，背景還在跑：run the ten phases（1 個背景程序）',
-    '✅ Claude 任務完成：run the ten phases',
-  ])
+  expect(posts.map(p => p.content)).toEqual(['✅ Claude 任務完成：run the ten phases'])
 })
 
 test('with the option off, Discord hears nothing', { options: { discordNotify: false } }, async ($, on) => {
   const { clock, posts } = engine(on, { webhook: HOOK_URL })
   await startWithShell($)
   await startRun($, clock)
+  await noticeTurn($, clock, RUN_DONE)
   await told($)
   expect(posts).toHaveLength(0)
   // The option rules: the pane offers no switch.
@@ -798,10 +854,11 @@ test("the pane's Discord switch turns telling off and on", async ($, on) => {
   const label = async () => (await ui.find({ key: 'discord' }))?.text
   expect(await label()).toBe('Discord 通知：開')
 
-  // Off: a finished reply is not told.
+  // Off: a finished run is not told.
   await ui.press({ key: 'discord' })
   expect(await label()).toBe('Discord 通知：關')
   await startRun($, clock)
+  await noticeTurn($, clock, RUN_DONE)
   await told($)
   expect(posts).toHaveLength(0)
 
@@ -816,7 +873,7 @@ test("the pane's Discord switch turns telling off and on", async ($, on) => {
   await clock.advance(1_000)
   await $.session.state({ status: 'idle' })
   await told($)
-  expect(posts.map(p => p.content)).toEqual(['⏳ Claude 回覆完成，背景還在跑：run the ten phases（1 個背景程序）'])
+  expect(posts.map(p => p.content)).toEqual(['✅ Claude 任務完成：run the ten phases'])
   await ui.unmount()
 })
 
@@ -824,6 +881,7 @@ test('a Discord switch another session turned off holds here too', async ($, on)
   const { clock, posts } = engine(on, { webhook: HOOK_URL, records: { 'pref:discord': false } })
   await startWithShell($)
   await startRun($, clock)
+  await noticeTurn($, clock, RUN_DONE)
   await told($)
   expect(posts).toHaveLength(0)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -835,6 +893,7 @@ test('with no webhook on file, nothing is sent', async ($, on) => {
   const { clock, posts } = engine(on)
   await startWithShell($)
   await startRun($, clock)
+  await noticeTurn($, clock, RUN_DONE)
   await told($)
   expect(posts).toHaveLength(0)
 })
@@ -843,6 +902,7 @@ test('a file that names some other address is never sent to', async ($, on) => {
   const { clock, posts } = engine(on, { webhook: 'https://example.com/api/webhooks/1/test' })
   await startWithShell($)
   await startRun($, clock)
+  await noticeTurn($, clock, RUN_DONE)
   await told($)
   expect(posts).toHaveLength(0)
 })
@@ -911,7 +971,7 @@ test('in a narrow pane the bar goes under the figures, which stay whole', async 
   expect(narrow.track?.props.marginLeft).toBe(2)
 })
 
-test('agy is read every half hour, and not while a reading in the store is fresh', async ($, on) => {
+test('agy is read every 15 minutes, and not while a reading in the store is fresh', async ($, on) => {
   const { clock, runs } = engine(on, {
     agy: AGY_OUT,
     records: {
@@ -938,13 +998,13 @@ test('agy is read every half hour, and not while a reading in the store is fresh
   await before.unmount()
   expect(runs).toEqual([])
 
-  // Due twenty minutes on, then every half hour after that.
+  // Due twenty minutes on, then every 15 minutes after that.
   await clock.advance(20 * 60_000)
   expect(runs).toHaveLength(1)
   const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await after.find({ type: 'Text', text: shares(13, 39) })).toBeTruthy()
   await after.unmount()
-  await clock.advance(29 * 60_000)
+  await clock.advance(14 * 60_000)
   expect(runs).toHaveLength(1)
   await clock.advance(60_000 + 5_000)
   expect(runs).toHaveLength(2)
@@ -963,6 +1023,54 @@ test('a failed agy read says so, and is tried again five minutes on', async ($, 
   expect(runs).toHaveLength(1)
   await clock.advance(60_000 + 5_000)
   expect(runs).toHaveLength(2)
+})
+
+test('on Windows agy runs through a windowless launcher, built once from the source the mod ships', async ($, on) => {
+  const { clock, runs } = engine(on, { agy: AGY_OUT, windows: {} })
+  await startWithShell($)
+  await clock.advance(5_000)
+  expect(runs).toHaveLength(2)
+  const [build, read] = runs
+  expect(build?.slice(0, 5)).toEqual([
+    'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe',
+    '/nologo',
+    '/target:winexe',
+    '/optimize+',
+    `/out:${LAUNCHER}`,
+  ])
+  // Built from the source in the mod's own folder.
+  expect(build?.[5]?.endsWith('\\tools\\quiet.cs')).toBe(true)
+  expect(read).toEqual([LAUNCHER, 'agy', 'usage'])
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: shares(13, 39) })).toBeTruthy()
+  await ui.unmount()
+
+  // The next read uses the launcher as built: no second build.
+  await clock.advance(15 * 60_000 + 5_000)
+  expect(runs.slice(2)).toEqual([[LAUNCHER, 'agy', 'usage']])
+})
+
+test('a launcher built before is used as it is, and agy off the PATH is run where it installs itself', async ($, on) => {
+  const { clock, runs } = engine(on, { agy: AGY_OUT, windows: { built: true, agyOnPath: false } })
+  await startWithShell($)
+  await clock.advance(5_000)
+  expect(runs).toEqual([
+    [LAUNCHER, 'agy', 'usage'],
+    [LAUNCHER, 'C:\\Users\\me\\AppData\\Local\\agy\\bin\\agy.exe', 'usage'],
+  ])
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: shares(13, 39) })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('on Windows with no C# compiler, agy runs as it is', async ($, on) => {
+  const { clock, runs } = engine(on, { agy: AGY_OUT, windows: { csc: false } })
+  await startWithShell($)
+  await clock.advance(5_000)
+  expect(runs).toEqual([['agy', 'usage']])
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: shares(13, 39) })).toBeTruthy()
+  await ui.unmount()
 })
 
 test("Claude's quota follows the windows each response reports, and starts over at its reset", async ($, on) => {
