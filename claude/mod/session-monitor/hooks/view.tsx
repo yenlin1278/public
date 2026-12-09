@@ -165,8 +165,8 @@ function wasLimited(s: SessionRecord): boolean {
 /**
  * The live sessions `keep` picks, section by section, the most recently used
  * first within each. A session is unread when it finished a turn after the
- * person last sent it a prompt or marked it read; one the usage limit stopped
- * is unread once the limit lifts.
+ * person last sent it a prompt or marked it read, and no background work of
+ * its own still runs; one the usage limit stopped is unread once the limit lifts.
  */
 function rowsOf(
   snap: Snapshot,
@@ -180,9 +180,9 @@ function rowsOf(
       const isLimited = wasLimited(s) && (s.limitResetsAt === 0 || snap.now < s.limitResetsAt)
       // Idle means doing nothing at all: background work still running counts as running.
       const isWorking = s.tasks.length + s.agents.length > 0
-      // A reply to the person is unread as it ends; a turn a task's notice
-      // started (a phase of a longer run, say) only once nothing else runs.
-      const isUnread = s.repliedAt > seenAt || (s.finishedAt > seenAt && !isWorking)
+      // A finished turn, a reply to the person or one a task's notice started,
+      // is unread only once no background work runs: until then the work goes on.
+      const isUnread = s.finishedAt > seenAt && !isWorking
       const phase: Phase =
         snap.now - s.lastSeen > ONLINE_MS
           ? 'quiet'

@@ -20,7 +20,7 @@ export const CLAUDE_QUOTA_KEY = 'quota:claude'
 export const AGY_QUOTA_KEY = 'quota:agy'
 
 /** How often agy's quota is read, by whichever session gets to it first. */
-export const AGY_EVERY_MS = 30 * 60_000
+export const AGY_EVERY_MS = 15 * 60_000
 /** How soon a failed agy read, or one whose session never finished it, is tried again. */
 export const AGY_RETRY_MS = 5 * 60_000
 

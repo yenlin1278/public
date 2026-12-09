@@ -17,7 +17,7 @@ import { field, num, str } from './util'
 //
 // Claude's figures come with every response, so they cost nothing: a session
 // writes them when a window moves a whole point. agy's take running
-// `agy usage`, so they are read every half hour, by one session alone: the
+// `agy usage`, so they are read every 15 minutes, by one session alone: the
 // first whose beat finds them due claims the read in the store.
 
 /** How long `agy usage` may take before it counts as failed. */
@@ -165,7 +165,17 @@ async function readAgy(
 
 /** What `agy usage` printed; rejects when it cannot run or fails. */
 async function runAgy($: Engine): Promise<string> {
-  const run = (exe: string) => $.process.run([exe, 'usage'], { timeoutMs: AGY_TIMEOUT_MS })
+  const quiet = await quietOf($)
+  const run = async (exe: string) => {
+    const argv = quiet ? [quiet, exe, 'usage'] : [exe, 'usage']
+    const ran = await $.process.run(argv, { timeoutMs: AGY_TIMEOUT_MS }).catch((e: unknown) => {
+      // The launcher itself gone (an antivirus took it, say): looked for anew next time.
+      if (quiet) quietExe = undefined
+      throw e
+    })
+    if (quiet && ran.exitCode === NOT_STARTED) throw new Error(`${exe} not found`)
+    return ran
+  }
   let result
   try {
     result = await run('agy')
@@ -177,6 +187,68 @@ async function runAgy($: Engine): Promise<string> {
   }
   if (result.exitCode !== 0) throw new Error(`agy usage exited ${result.exitCode}`)
   return result.stdout
+}
+
+// ---------------------------------------------------------------- running agy with no window
+
+/**
+ * The launcher's version, in its file's name: a change to `tools/quiet.cs`
+ * raises it, so every machine builds the new one.
+ */
+const QUIET_VERSION = 1
+
+/** What the launcher answers for a program it could not start. */
+const NOT_STARTED = 127
+
+/** How long building the launcher may take. */
+const BUILD_TIMEOUT_MS = 60_000
+
+/** The launcher, once this module has looked for it or built it; `undefined` before. */
+let quietExe: Promise<string | undefined> | undefined
+
+/**
+ * On Windows, the launcher that runs agy with no console window, or
+ * `undefined` where there is none (not Windows, no C# compiler), and agy runs
+ * as it is.
+ *
+ * The desktop app's engine has no console of its own, so Windows opens a
+ * console window for each console program it starts, and agy flashes one up.
+ * The launcher is a windowless program that starts agy with no window and
+ * passes its output on. It is built once, from the source the mod ships, by
+ * the C# compiler every Windows has, into the mod's data folder; building it
+ * opens the compiler's window that once. A build that fails is not tried
+ * again until the module reloads.
+ */
+function quietOf($: Engine): Promise<string | undefined> {
+  quietExe ??= buildQuiet($).catch(() => undefined)
+  return quietExe
+}
+
+async function buildQuiet($: Engine): Promise<string | undefined> {
+  const windir = (await $.env.get('WINDIR')) || (await $.env.get('SystemRoot'))
+  if (!windir) return undefined
+  const data = (await $.process.hookEnv()).CLAUDE_PLUGIN_DATA
+  if (!data) return undefined
+  const exe = `${data}\\quiet-${QUIET_VERSION}.exe`
+  if (await isFile($, exe)) return exe
+  const source = `${$.plugin.root}\\tools\\quiet.cs`
+  for (const framework of ['Framework64', 'Framework']) {
+    const csc = `${windir}\\Microsoft.NET\\${framework}\\v4.0.30319\\csc.exe`
+    if (!(await isFile($, csc))) continue
+    const built = await $.process.run(
+      [csc, '/nologo', '/target:winexe', '/optimize+', `/out:${exe}`, source],
+      { timeoutMs: BUILD_TIMEOUT_MS },
+    )
+    if (built.exitCode === 0 && (await isFile($, exe))) return exe
+  }
+  return undefined
+}
+
+async function isFile($: Engine, path: string): Promise<boolean> {
+  return $.fs.stat(path).then(
+    s => s.kind === 'file',
+    () => false,
+  )
 }
 
 // ---------------------------------------------------------------- reading the store
@@ -198,7 +270,7 @@ function readingOf(value: unknown): QuotaReading | undefined {
 function lineOf(value: unknown): QuotaLine[] {
   const stored = str(field(value, 'name'))
   if (!stored) return []
-  // An earlier version's reading stands until agy is next read, up to half an hour.
+  // An earlier version's reading stands until agy is next read, up to 15 minutes.
   const name = RENAMED[stored] ?? stored
   const fiveHour = windowOf(field(value, 'fiveHour'))
   const week = windowOf(field(value, 'week'))

@@ -6,8 +6,8 @@ import { WAITING_FOR, baseName, clip, clockTime } from './util'
 
 // Tells Discord, through the person's webhook, when this session wants them:
 // a turn done, a question or a prompt waiting, the usage limit reached. Each
-// session speaks for itself alone, so no message comes twice, and a turn a
-// background task's notice started counts as done only when nothing else runs.
+// session speaks for itself alone, so no message comes twice, and a finished
+// turn counts as done only when no background work of the session runs.
 
 /** Where the webhook's address is kept, under the Claude config folder. */
 const URL_FILE = 'discord_webhook.url'
@@ -48,12 +48,20 @@ let toldDone = 0
 let toldLimit = 0
 /** What the session waited on at the last look: '' when it waited on nothing. */
 let waitedOn = ''
+/** The last finish held back while background work ran; 0 when none is. */
+let heldAt = 0
+/** When that work was first seen ended, the finish waiting on the turn about it; 0 before. */
+let freedAt = 0
+/** How long a held finish waits, once its work ends, for the turn about it. */
+const SETTLE_MS = 30_000
 
 /** Starts afresh: a new conversation, or a reloaded module. */
 export function resetNotices(): void {
   floor = undefined
   toldDone = 0
   toldLimit = 0
+  heldAt = 0
+  freedAt = 0
 }
 
 /**
@@ -90,17 +98,20 @@ export function noticesOf(r: SessionRecord): string[] {
         out.push(`⛔ Claude 用量額度用完：${name}${lifts}`)
       }
     } else if (r.finishedAt > toldDone) {
-      // Each finish is judged once, as it ends. A reply to the person is told
-      // at once: done, or, with background work still running, a reply whose
-      // work runs on. A turn a task's notice started is told only when no
-      // background work runs; otherwise the turn the last notice starts tells it.
-      toldDone = r.finishedAt
-      const isReply = r.repliedAt >= r.finishedAt
-      if (isReply && isWorking) {
-        const running = r.tasks.length + r.agents.length
-        out.push(`⏳ Claude 回覆完成，背景還在跑：${name}（${running} 個背景程序）`)
-      } else if (isReply || !isWorking) {
+      // A finish, a reply to the person or a turn a task's notice started, is
+      // told once no background work runs, in one message for every turn that
+      // ended meanwhile. The work's end starts a turn about it, so a finish held
+      // through the work waits for that turn, or tells itself if none comes.
+      if (isWorking) {
+        heldAt = r.finishedAt
+        freedAt = 0
+      } else if (r.finishedAt > heldAt || (freedAt > 0 && r.lastSeen - freedAt >= SETTLE_MS)) {
+        toldDone = r.finishedAt
+        heldAt = 0
+        freedAt = 0
         out.push(`✅ Claude 任務完成：${name}`)
+      } else if (freedAt === 0) {
+        freedAt = r.lastSeen
       }
     }
   }
