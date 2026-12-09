@@ -22,6 +22,7 @@ import {
   writeSnapshot,
 } from './state'
 import { isDiscordOn, noticesOf, sendNotice } from './notify'
+import { syncQuota } from './quota'
 import { sessionTitle } from './title'
 import { clip, field, isArtifactWatch, num, str } from './util'
 
@@ -143,6 +144,8 @@ async function beatOnce($: Engine): Promise<void> {
   // Follows the Discord switch another session's pane turned; unchanged, no redraw.
   const isOn = await isDiscordOn($)
   if (isOn !== (await readDiscordOn($))) await writeDiscordOn($, isOn)
+  // The quota section's figures; a miss leaves what the last beat read.
+  await syncQuota($, now).catch(() => undefined)
 }
 
 /** Every live record in the store. Ended and long-silent ones are removed on the way. */

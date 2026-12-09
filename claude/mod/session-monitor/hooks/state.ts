@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import type { BgTask, LocalInfo, Snapshot } from '../types'
+import type { BgTask, LocalInfo, Quota, Snapshot } from '../types'
 
 type Engine = EngineInterface
 
@@ -14,6 +14,15 @@ export const LEGACY_HIDDEN_KEY = 'pref:hidden'
 export const SEEN_KEY = 'pref:seen'
 /** Whether Discord is told, as any session's pane last set it: false once turned off. */
 export const DISCORD_KEY = 'pref:discord'
+/** The Claude account's quota, as the session with the latest response wrote it. */
+export const CLAUDE_QUOTA_KEY = 'quota:claude'
+/** agy's quota, as the session that last ran `agy usage` wrote it. */
+export const AGY_QUOTA_KEY = 'quota:agy'
+
+/** How often agy's quota is read, by whichever session gets to it first. */
+export const AGY_EVERY_MS = 30 * 60_000
+/** How soon a failed agy read, or one whose session never finished it, is tried again. */
+export const AGY_RETRY_MS = 5 * 60_000
 
 /** How often each session writes its record. */
 export const BEAT_MS = 5_000
@@ -64,6 +73,9 @@ const countdown = atom({ plugin: 'session-monitor', key: 'countdown' } as const,
 
 /** Whether Discord is told, mirrored from the shared store: what the pane's button shows. */
 const discordOn = atom({ plugin: 'session-monitor', key: 'discordOn' } as const, true)
+
+/** The Claude and agy quota, mirrored from the shared store: what the pane's quota section draws. */
+const quota = atom({ plugin: 'session-monitor', key: 'quota' } as const, {}, { shape: 'quota-1' })
 
 // A read made while the pane draws subscribes the drawing: a later write draws it again.
 
@@ -129,4 +141,12 @@ export async function readDiscordOn($: Engine): Promise<boolean> {
 
 export async function writeDiscordOn($: Engine, on: boolean): Promise<void> {
   await update($, discordOn, () => on)
+}
+
+export async function readQuota($: Engine): Promise<Quota> {
+  return read($, quota)
+}
+
+export async function writeQuota($: Engine, value: Quota): Promise<void> {
+  await update($, quota, () => value)
 }

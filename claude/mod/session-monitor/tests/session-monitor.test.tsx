@@ -67,6 +67,7 @@ function engine(
     records = {},
     rateLimits = [],
     webhook,
+    agy,
   }: {
     isPlaced?: boolean
     transcript?: string
@@ -74,8 +75,12 @@ function engine(
     rateLimits?: SessionRateLimit[]
     /** What the webhook file holds; no file when left out. */
     webhook?: string
+    /** What `agy usage` prints; agy cannot start when left out. */
+    agy?: string
   } = {},
 ) {
+  /** The commands the mod ran, each by its argv. */
+  const runs: (readonly string[])[] = []
   const opens: unknown[] = []
   const closes: unknown[] = []
   /** What was posted to Discord. */
@@ -135,8 +140,31 @@ function engine(
   on('classic.StopFailure', () => ({}))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('session.usage', () => ({ value: { startedAt: NOW, context: { window: 200_000 }, rateLimits } }))
-  return { opens, closes, clock, posts }
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('process.run', (_, e) => {
+    runs.push(e.argv)
+    if (agy === undefined) return { deny: 'not found' }
+    return {
+      value: { exitCode: 0, stdout: agy, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+    }
+  })
+  return { opens, closes, clock, posts, runs }
 }
+
+/** What `agy usage` prints: what is left of each model group's two windows. */
+const AGY_OUT = [
+  'Gemini Models\tWeekly Limit Remaining\t33%\t2027-01-20T06:26:58Z',
+  'Gemini Models\tFive Hour Limit Remaining\t100%\t2027-01-15T10:21:15Z',
+  'Claude and GPT models\tWeekly Limit Remaining\t61%\t2027-01-21T16:23:18Z',
+  'Claude and GPT models\tFive Hour Limit Remaining\t87%\t2027-01-15T10:12:29Z',
+  '',
+].join('\r\n')
+
+/** The account's windows as the last response reported them (NOW is 2027-01-15 08:00 UTC). */
+const CLAUDE_LIMITS: SessionRateLimit[] = [
+  { kind: 'five_hour', percentUsed: 12, resetsAt: '2027-01-15T10:00:00Z' },
+  { kind: 'seven_day', percentUsed: 40, resetsAt: '2027-01-20T00:00:00Z' },
+]
 
 /** The person typing the mod's slash command at the prompt. */
 const RUN = {
@@ -526,8 +554,9 @@ test('an API error with quota left is an ordinary finish; a rate-limit failure i
   await startWithShell($)
   await failTurn($)
 
+  // The quota section is always there; no word of a limit is.
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /額度/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /額度用完|額度已恢復/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: '未讀 1' })).toBeTruthy()
   await ui.unmount()
 
@@ -543,7 +572,7 @@ test('an API error with quota left is an ordinary finish; a rate-limit failure i
   await $.session.state({ status: 'busy' })
   await $.session.state({ status: 'idle' })
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /額度/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /額度用完|額度已恢復/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: '未讀 1' })).toBeTruthy()
   await ui.unmount()
 })
@@ -816,4 +845,161 @@ test('a file that names some other address is never sent to', async ($, on) => {
   await startRun($, clock)
   await told($)
   expect(posts).toHaveLength(0)
+})
+
+// ---------------------------------------------------------------- the quota section
+
+/** A quota row's figures: the five-hour share, then the week's. */
+const shares = (fiveHour: number, week: number) =>
+  new RegExp(`^已使用\\s+${fiveHour}% · 週\\s+${week}%$`)
+
+test('the quota section shows Claude and agy, each bar filled by its five-hour share', async ($, on) => {
+  const { clock, runs } = engine(on, { rateLimits: CLAUDE_LIMITS, agy: AGY_OUT })
+  await startWithShell($)
+  await clock.advance(5_000)
+
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: '額度' })).toBeTruthy()
+    // agy counts what is left; the pane counts what is used, as Claude's does.
+    expect(await ui.find({ type: 'Text', text: shares(12, 40) })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: shares(0, 67) })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: shares(13, 39) })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /agy Gemini/ })).toBeTruthy()
+    // agy's "Claude and GPT models" goes by Claude alone: it has no GPT model any more.
+    expect(await ui.find({ type: 'Text', text: /agy Claude$/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /GPT/ })).toBeFalsy()
+    expect((await ui.find({ key: 'bar:claude:Claude' }))?.props.width).toBe('12%')
+    expect((await ui.find({ key: 'bar:agy:agy Claude' }))?.props.width).toBe('13%')
+    // Nothing used, nothing filled.
+    expect(await ui.find({ key: 'bar:agy:agy Gemini' })).toBeFalsy()
+    // Beside the title: when agy was last read.
+    expect(await ui.find({ type: 'Text', text: /^上次更新: \d\d\/\d\d \d\d:\d\d$/ })).toBeTruthy()
+    // Below every session.
+    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    expect(texts.indexOf('額度')).toBeGreaterThan(texts.indexOf('等你回應 1'))
+    expect(texts.indexOf('額度')).toBeGreaterThan(texts.indexOf('沒有回應 1'))
+    await ui.unmount()
+  }
+  // agy ran once, by its name on the PATH.
+  expect(runs).toEqual([['agy', 'usage']])
+})
+
+test('in a narrow pane the bar goes under the figures, which stay whole', async ($, on) => {
+  const { clock } = engine(on, { rateLimits: CLAUDE_LIMITS, agy: AGY_OUT })
+  await startWithShell($)
+  await clock.advance(5_000)
+
+  const at = async (bodyColumns: number) => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, bodyColumns } })
+    const track = await ui.find({ key: 'track:claude:Claude' })
+    const figures = await ui.find({ type: 'Text', text: shares(12, 40) })
+    await ui.unmount()
+    return { track, figures }
+  }
+  // Wide: one line, the bar growing between the name and the figures.
+  const wide = await at(80)
+  expect(wide.figures).toBeTruthy()
+  expect(wide.track?.props.flexGrow).toBe(1)
+  expect(wide.track?.props.marginLeft).toBe(0)
+  // Darker than the theme's gray, so the filled stretch stands out.
+  expect(wide.track?.props.backgroundColor).toBe('#707070')
+  // Narrow: the figures keep the first line, the bar runs beneath, under the name.
+  const narrow = await at(40)
+  expect(narrow.figures).toBeTruthy()
+  expect(narrow.track?.props.flexGrow).toBe(0)
+  expect(narrow.track?.props.marginLeft).toBe(2)
+})
+
+test('agy is read every half hour, and not while a reading in the store is fresh', async ($, on) => {
+  const { clock, runs } = engine(on, {
+    agy: AGY_OUT,
+    records: {
+      // Another session's reading, ten minutes old.
+      'quota:agy': {
+        lines: [
+          { source: 'agy', name: 'agy Gemini', fiveHour: { used: 5, resetsAt: 0 }, week: { used: 50, resetsAt: 0 } },
+          // An earlier version's name for the group.
+          { source: 'agy', name: 'agy Claude/GPT', fiveHour: { used: 7, resetsAt: 0 }, week: { used: 70, resetsAt: 0 } },
+        ],
+        readAt: NOW - 10 * 60_000,
+        retryAt: NOW + 20 * 60_000,
+      },
+    },
+  })
+  await startWithShell($)
+  await clock.advance(5_000)
+  const before = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await before.find({ type: 'Text', text: shares(5, 50) })).toBeTruthy()
+  expect(await before.find({ type: 'Text', text: shares(7, 70) })).toBeTruthy()
+  // Said the new way at once, not only once agy is read again.
+  expect(await before.find({ type: 'Text', text: /agy Claude$/ })).toBeTruthy()
+  expect(await before.find({ type: 'Text', text: /GPT/ })).toBeFalsy()
+  await before.unmount()
+  expect(runs).toEqual([])
+
+  // Due twenty minutes on, then every half hour after that.
+  await clock.advance(20 * 60_000)
+  expect(runs).toHaveLength(1)
+  const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await after.find({ type: 'Text', text: shares(13, 39) })).toBeTruthy()
+  await after.unmount()
+  await clock.advance(29 * 60_000)
+  expect(runs).toHaveLength(1)
+  await clock.advance(60_000 + 5_000)
+  expect(runs).toHaveLength(2)
+})
+
+test('a failed agy read says so, and is tried again five minutes on', async ($, on) => {
+  const { clock, runs } = engine(on)
+  await startWithShell($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '讀不到額度' })).toBeTruthy()
+  await ui.unmount()
+  expect(runs).toHaveLength(1)
+
+  await clock.advance(4 * 60_000)
+  expect(runs).toHaveLength(1)
+  await clock.advance(60_000 + 5_000)
+  expect(runs).toHaveLength(2)
+})
+
+test("Claude's quota follows the windows each response reports, and starts over at its reset", async ($, on) => {
+  const { clock } = engine(on, { agy: AGY_OUT })
+  await startWithShell($)
+  await clock.advance(5_000)
+  const before = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // Off a subscription, or before the first response, there is nothing to show.
+  expect(await before.find({ type: 'Text', text: '還沒有讀數' })).toBeTruthy()
+  await before.unmount()
+
+  await $.session.measure({
+    context: { window: 200_000 },
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: 97, resetsAt: '2027-01-15T08:10:00Z' },
+      { kind: 'seven_day', percentUsed: 55, resetsAt: '2027-01-20T00:00:00Z' },
+    ],
+    changed: ['rateLimits'],
+  })
+  await clock.advance(5_000)
+  const after = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await after.find({ type: 'Text', text: shares(97, 55) })).toBeTruthy()
+  await after.unmount()
+
+  // The five-hour window starts over at 08:10, though no response says so yet.
+  await clock.advance(10 * 60_000)
+  const reset = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await reset.find({ type: 'Text', text: shares(0, 55) })).toBeTruthy()
+  await reset.unmount()
+})
+
+test('a surface without panes gets the quota in its text too', async ($, on) => {
+  const { clock } = engine(on, { isPlaced: false, rateLimits: CLAUDE_LIMITS, agy: AGY_OUT })
+  await $.session.start({ cwd: 'C:/work/mod', surface: 'desktop', isInteractive: true })
+  await clock.advance(5_000)
+  const ran = await $.command.run(RUN)
+  expect(ran.text).toMatch(
+    /額度（上次更新: \d\d\/\d\d \d\d:\d\d）\n- Claude：已使用 12% · 週 40%\n- agy Gemini：已使用 0% · 週 67%\n- agy Claude：已使用 13% · 週 39%/,
+  )
 })

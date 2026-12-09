@@ -22,7 +22,7 @@ async function noteLimit($: Engine, resetsAt: number): Promise<void> {
 }
 
 /** The windows the last response reported; none when the engine cannot say. */
-async function windowsOf($: Engine): Promise<SessionRateLimit[]> {
+export async function windowsOf($: Engine): Promise<SessionRateLimit[]> {
   try {
     return (await $.session.usage()).rateLimits
   } catch {
