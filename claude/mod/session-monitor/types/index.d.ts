@@ -78,6 +78,37 @@ export type Snapshot = {
   sessions: SessionRecord[]
 }
 
+/** One usage window: the share used, 0 to 100, and when it starts over (0 when unknown). */
+export type QuotaWindow = {
+  used: number
+  resetsAt: number
+}
+
+/** One row of the pane's quota section: the Claude account, or one of agy's model groups. */
+export type QuotaLine = {
+  source: 'claude' | 'agy'
+  name: string
+  fiveHour?: QuotaWindow
+  week?: QuotaWindow
+}
+
+/** One source's reading, as the shared store keeps it. */
+export type QuotaReading = {
+  lines: QuotaLine[]
+  /** When `lines` were read; 0 before the first reading. */
+  readAt: number
+  /** When any session may read it again: agy's alone. */
+  retryAt?: number
+  /** Why the last try failed; absent when it worked. */
+  error?: string
+}
+
+/** What the pane's quota section draws, mirrored from the shared store. */
+export type Quota = {
+  claude?: QuotaReading
+  agy?: QuotaReading
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'session-monitor': {
@@ -94,6 +125,8 @@ declare module 'claude-code' {
       countdown: number
       /** Whether Discord is told, mirrored from the shared store for the pane's button. */
       discordOn: boolean
+      /** The Claude and agy quota, mirrored from the shared store for the pane's quota section. */
+      quota: Shaped<Quota>
     }
   }
 }

@@ -1,6 +1,6 @@
 import type { On } from 'claude-code'
 
-import type { SessionRecord, Snapshot } from '../types'
+import type { Quota, QuotaLine, QuotaWindow, SessionRecord, Snapshot } from '../types'
 import { beat, editHidden, markRead } from './heartbeat'
 import { isNotifyAllowed, setDiscordOn } from './notify'
 import {
@@ -8,6 +8,7 @@ import {
   readCountdown,
   readDiscordOn,
   readHidden,
+  readQuota,
   readSeen,
   readShowHidden,
   readSnapshot,
@@ -75,6 +76,77 @@ const TERMINAL_COUNTDOWN = ['○', '◔', '◑', '◕', '●'] as const
 function countdownMark(left: number, isTerminal: boolean): string {
   const marks = isTerminal ? TERMINAL_COUNTDOWN : COUNTDOWN
   return marks[Math.min(marks.length, Math.max(1, Math.round(left))) - 1] ?? marks[4]
+}
+
+/**
+ * Each quota source's dot and bar color: Claude's own orange, agy a vivid
+ * blue, fully saturated and still brighter than the gray track. Purples read
+ * faintly beside the track, the theme's pale lavender (`merged`) most of all.
+ */
+const QUOTA_COLOR: Record<QuotaLine['source'], string> = { claude: 'claude', agy: '#2979ff' }
+/**
+ * A bar's track on a desktop: darker than the theme's secondary gray
+ * (`subtle`, #9c9c9c on the dark theme), which is about as light as the fills,
+ * so a filled stretch stands out against it. A terminal keeps its own `subtle`.
+ */
+const QUOTA_TRACK = '#707070'
+/** Columns for a quota row's name: the longest, `● agy Gemini`, and one to spare. */
+const QUOTA_NAME_WIDTH = 13
+/**
+ * The least width that holds a quota row on one line: its name, a bar worth
+ * reading, and `已使用 100% · 週 100%`. Narrower, the bar goes on a line of its own.
+ */
+const QUOTA_ONE_LINE_WIDTH = 48
+/** As wide as a digit in tabular figures, so the shares line up. */
+const FIGURE_SPACE = ' '
+
+/** The share of a window used now, 0 to 100: one past its reset has started over. */
+function usedOf(w: QuotaWindow | undefined, now: number): number | undefined {
+  if (!w) return undefined
+  if (w.resetsAt > 0 && now >= w.resetsAt) return 0
+  return Math.min(100, Math.max(0, Math.round(w.used)))
+}
+
+/** A share as text, `7%`, a dash when unknown; padded, it lines up in a column. */
+function shareText(used: number | undefined, isPadded: boolean): string {
+  const text = used === undefined ? '—' : `${used}%`
+  return isPadded ? text.padStart(4, FIGURE_SPACE) : text
+}
+
+/** One quota row as drawn: its line, what it says, and the five-hour share its bar fills. */
+type QuotaRow = { line: QuotaLine; text: string; used?: number }
+
+/**
+ * The quota section's rows, Claude first, a row standing in for a source with
+ * nothing to show yet; and when it was last brought up to date: when agy was
+ * last read, as Claude's figures follow every response (0 before any reading).
+ */
+function quotaRowsOf(
+  q: Quota,
+  now: number,
+  isPadded: boolean,
+): { rows: QuotaRow[]; updatedAt: number } {
+  const rowOf = (line: QuotaLine): QuotaRow => {
+    const fiveHour = usedOf(line.fiveHour, now)
+    const week = usedOf(line.week, now)
+    return {
+      line,
+      used: fiveHour,
+      text: `已使用 ${shareText(fiveHour, isPadded)} · 週 ${shareText(week, isPadded)}`,
+    }
+  }
+  const claude: QuotaRow[] = q.claude?.lines.length
+    ? q.claude.lines.map(rowOf)
+    : [{ line: { source: 'claude', name: 'Claude' }, text: '還沒有讀數' }]
+  const agy: QuotaRow[] = q.agy?.lines.length
+    ? q.agy.lines.map(rowOf)
+    : [{ line: { source: 'agy', name: 'agy' }, text: q.agy?.error ? '讀不到額度' : '讀取中…' }]
+  return { rows: [...claude, ...agy], updatedAt: q.agy?.readAt || q.claude?.readAt || 0 }
+}
+
+/** What the quota section says beside its title: `上次更新: 12/09 13:30`, or nothing before a reading. */
+function updatedText(updatedAt: number): string {
+  return updatedAt > 0 ? `上次更新: ${clockTime(updatedAt)}` : ''
 }
 
 /** The seat the pane was last drawn in; unknown after a reload. */
@@ -233,6 +305,21 @@ function jobsOf(r: Row, now: number) {
 
 /** The pane's picture as plain text, for a surface that has no panes. */
 export function summaryText(
+  snap: Snapshot,
+  hiddenIds: readonly string[],
+  seen: Readonly<Record<string, number>>,
+  quota: Quota = {},
+): string {
+  const q = quotaRowsOf(quota, snap.now, false)
+  const updated = updatedText(q.updatedAt)
+  const quotaLines = [
+    `額度${updated ? `（${updated}）` : ''}`,
+    ...q.rows.map(r => `- ${r.line.name}：${r.text}`),
+  ]
+  return [sessionsText(snap, hiddenIds, seen), quotaLines.join('\n')].join('\n\n')
+}
+
+function sessionsText(
   snap: Snapshot,
   hiddenIds: readonly string[],
   seen: Readonly<Record<string, number>>,
@@ -425,6 +512,79 @@ export function drawPane(on: On): void {
     // Read here, past the widget, so only the full pane redraws each second.
     const left = await readCountdown($)
     const isDiscordOn = await readDiscordOn($)
+    const quota = quotaRowsOf(await readQuota($), snap.now, true)
+    const updated = updatedText(quota.updatedAt)
+    // A desktop measures height in lines, so a third of one is a thin bar; a terminal's least is a cell.
+    const barHeight = e.surface === 'terminal' ? 1 : 0.35
+    const trackColor = e.surface === 'terminal' ? 'subtle' : QUOTA_TRACK
+    const isStacked = width < QUOTA_ONE_LINE_WIDTH
+
+    /**
+     * One quota row: its name, a bar the five-hour window fills (the one that
+     * stops work first), and the shares used. On one line where there is room;
+     * in a narrow pane the bar goes beneath, so the figures are never cut.
+     */
+    const quotaRowOf = ({ line, text, used }: QuotaRow) => {
+      const color = QUOTA_COLOR[line.source]
+      const bar = (
+        <Box
+          key={`track:${line.source}:${line.name}`}
+          flexGrow={isStacked ? 0 : 1}
+          flexShrink={1}
+          minWidth={4}
+          height={barHeight}
+          backgroundColor={trackColor}
+          overflow="hidden"
+          marginLeft={isStacked ? 2 : 0}
+        >
+          {used ? (
+            <Box
+              key={`bar:${line.source}:${line.name}`}
+              width={`${used}%`}
+              height="100%"
+              backgroundColor={color}
+            />
+          ) : null}
+        </Box>
+      )
+      const name = (
+        <Text wrap="truncate-end">
+          <Text color={color}>●</Text> {line.name}
+        </Text>
+      )
+      const figures = (
+        <Text tabular dimColor>
+          {text}
+        </Text>
+      )
+      if (isStacked) {
+        return (
+          <Box key={`quota:${line.source}:${line.name}`} flexDirection="column">
+            <Box flexDirection="row" justifyContent="space-between" columnGap={1}>
+              <Box flexShrink={1} minWidth={0} overflow="hidden">
+                {name}
+              </Box>
+              <Box flexShrink={0}>{figures}</Box>
+            </Box>
+            {bar}
+          </Box>
+        )
+      }
+      return (
+        <Box
+          key={`quota:${line.source}:${line.name}`}
+          flexDirection="row"
+          alignItems="center"
+          columnGap={2}
+        >
+          <Box width={QUOTA_NAME_WIDTH} flexShrink={0} overflow="hidden">
+            {name}
+          </Box>
+          {bar}
+          <Box flexShrink={0}>{figures}</Box>
+        </Box>
+      )
+    }
 
     return (
       <Box flexDirection="column" width={width} rowGap="md">
@@ -477,6 +637,20 @@ export function drawPane(on: On): void {
             </Box>
           )
         })}
+        {/* Always here, below every session, whatever the list holds. */}
+        <Box flexDirection="column" rowGap="sm">
+          <Box flexDirection="row" columnGap={1}>
+            <Text dimColor weight="semibold" size="footnote">
+              額度
+            </Text>
+            {updated ? (
+              <Text dimColor size="footnote">
+                {updated}
+              </Text>
+            ) : null}
+          </Box>
+          {quota.rows.map(quotaRowOf)}
+        </Box>
       </Box>
     )
   })

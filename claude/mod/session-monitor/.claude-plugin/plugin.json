@@ -1,6 +1,6 @@
 {
   "name": "session-monitor",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "description": "A pane listing every live Claude Code session on this machine, its state, and its background shells and subagents",
   "types": "./types/index.d.ts",
   "userConfig": {

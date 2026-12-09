@@ -3,7 +3,16 @@ import type { Register } from 'claude-code'
 import { beat, beatNow, markEnded, tick } from './heartbeat'
 import { trackLimit } from './limit'
 import { resetNotices, setNotify } from './notify'
-import { TICK_MS, editLocal, readHidden, readSeen, readSnapshot, writeShowHidden } from './state'
+import { trackQuota } from './quota'
+import {
+  TICK_MS,
+  editLocal,
+  readHidden,
+  readQuota,
+  readSeen,
+  readSnapshot,
+  writeShowHidden,
+} from './state'
 import { trackActivity } from './tracking'
 import { PANE, TITLE, drawPane, isPaneFull, summaryText } from './view'
 
@@ -14,6 +23,7 @@ import { PANE, TITLE, drawPane, isPaneFull, summaryText } from './view'
 //   heartbeat.ts  the shared store: writing this session's record, reading all
 //   tracking.ts   following background tasks and the person's prompts
 //   limit.ts      noticing a turn the usage limit stopped
+//   quota.ts      the Claude and agy quota the pane's quota section shows
 //   notify.ts     telling Discord when this session wants the person
 //   view.tsx      drawing the pane
 //   util.ts       small helpers
@@ -66,7 +76,12 @@ export const register: Register = (on, options) => {
     }
     // No pane on this surface: the same picture as text, still unsent.
     await beatNow($)
-    const text = summaryText(await readSnapshot($), await readHidden($), await readSeen($))
+    const text = summaryText(
+      await readSnapshot($),
+      await readHidden($),
+      await readSeen($),
+      await readQuota($),
+    )
 
     return { text: `${text}\n(這個介面無法顯示面板)`, isTextDisplayOnly: true as const }
   })
@@ -112,5 +127,6 @@ export const register: Register = (on, options) => {
 
   trackActivity(on)
   trackLimit(on)
+  trackQuota(on)
   drawPane(on)
 }
