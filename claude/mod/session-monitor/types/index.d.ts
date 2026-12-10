@@ -103,10 +103,34 @@ export type QuotaReading = {
   error?: string
 }
 
-/** What the pane's quota section draws, mirrored from the shared store. */
+/**
+ * The Colab account's compute units, as `colab usage` last gave them, kept in
+ * the shared store and read together with agy's quota, on its schedule. The
+ * figures stay from the last reading that worked; `error` says why a later
+ * one did not.
+ */
+export type ColabReading = {
+  /** Compute units left; absent before the first reading that worked. */
+  balance?: number
+  /** Compute units the account spends an hour now. */
+  perHour?: number
+  /** Runtimes (VMs) the account holds now. */
+  active?: number
+  /** When the figures were read; 0 before the first reading that worked. */
+  readAt: number
+  /** With `isMissing`: when colab may be asked again. */
+  retryAt?: number
+  /** Why the last try failed; absent when it worked. */
+  error?: string
+  /** colab has never answered on this machine: the pane leaves the section out. */
+  isMissing?: true
+}
+
+/** What the pane's quota sections draw, mirrored from the shared store. */
 export type Quota = {
   claude?: QuotaReading
   agy?: QuotaReading
+  colab?: ColabReading
 }
 
 declare module 'claude-code' {
@@ -125,7 +149,7 @@ declare module 'claude-code' {
       countdown: number
       /** Whether Discord is told, mirrored from the shared store for the pane's button. */
       discordOn: boolean
-      /** The Claude and agy quota, mirrored from the shared store for the pane's quota section. */
+      /** The Claude, agy and Colab quota, mirrored from the shared store for the pane's quota sections. */
       quota: Shaped<Quota>
     }
   }

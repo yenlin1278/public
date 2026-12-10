@@ -71,6 +71,7 @@ function engine(
     rateLimits = [],
     webhook,
     agy,
+    colab,
     windows,
   }: {
     isPlaced?: boolean
@@ -81,6 +82,8 @@ function engine(
     webhook?: string
     /** What `agy usage` prints; agy cannot start when left out. */
     agy?: string
+    /** How `colab usage` ends (exit code 0 unless given); not installed when left out. */
+    colab?: { stdout?: string; stderr?: string; exitCode?: number }
     /**
      * A Windows machine: its C# compiler there unless `csc` is false, the
      * launcher built already when `built`, agy on the PATH unless `agyOnPath` is false.
@@ -91,6 +94,10 @@ function engine(
   let isBuilt = windows?.built === true
   /** The commands the mod ran, each by its argv. */
   const runs: (readonly string[])[] = []
+  /** The environment each of those commands was given, in the same order. */
+  const envs: (Readonly<Record<string, string>> | undefined)[] = []
+  /** The `colab usage` runs, kept apart from `runs`: each argv and the input it was given. */
+  const colabRuns: { argv: readonly string[]; stdin?: string }[] = []
   const opens: unknown[] = []
   const closes: unknown[] = []
   /** What was posted to Discord. */
@@ -158,11 +165,18 @@ function engine(
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('session.usage', () => ({ value: { startedAt: NOW, context: { window: 200_000 }, rateLimits } }))
   on('session.measure', (_, e) => ({ changed: e.changed }))
-  const exited = (exitCode: number, stdout = '') => ({
-    value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+  const exited = (exitCode: number, stdout = '', stderr = '') => ({
+    value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
   })
   on('process.run', (_, e) => {
+    if (e.argv.some(a => a.includes('colab usage'))) {
+      colabRuns.push({ argv: e.argv, ...(e.init?.stdin !== undefined ? { stdin: e.init.stdin } : {}) })
+      // The shell, in WSL or not, answers 127 for a colab it cannot find.
+      if (!colab) return exited(127, '', 'sh: 1: exec: colab: not found')
+      return exited(colab.exitCode ?? 0, colab.stdout, colab.stderr)
+    }
     runs.push(e.argv)
+    envs.push(e.init?.env)
     const [program, ...rest] = e.argv
     if (program?.endsWith('csc.exe')) {
       isBuilt = true
@@ -176,7 +190,7 @@ function engine(
     if (agy === undefined) return { deny: 'not found' }
     return exited(0, agy)
   })
-  return { opens, closes, clock, posts, runs }
+  return { opens, closes, clock, posts, runs, envs, colabRuns }
 }
 
 /** What `agy usage` prints: what is left of each model group's two windows. */
@@ -1026,11 +1040,13 @@ test('a failed agy read says so, and is tried again five minutes on', async ($, 
 })
 
 test('on Windows agy runs through a windowless launcher, built once from the source the mod ships', async ($, on) => {
-  const { clock, runs } = engine(on, { agy: AGY_OUT, windows: {} })
+  const { clock, runs, envs } = engine(on, { agy: AGY_OUT, windows: {} })
   await startWithShell($)
   await clock.advance(5_000)
   expect(runs).toHaveLength(2)
   const [build, read] = runs
+  // A read checks for no agy update: the updater's console would flash a window up.
+  expect(envs[1]).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: 'true' })
   expect(build?.slice(0, 5)).toEqual([
     'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe',
     '/nologo',
@@ -1064,10 +1080,12 @@ test('a launcher built before is used as it is, and agy off the PATH is run wher
 })
 
 test('on Windows with no C# compiler, agy runs as it is', async ($, on) => {
-  const { clock, runs } = engine(on, { agy: AGY_OUT, windows: { csc: false } })
+  const { clock, runs, envs } = engine(on, { agy: AGY_OUT, windows: { csc: false } })
   await startWithShell($)
   await clock.advance(5_000)
   expect(runs).toEqual([['agy', 'usage']])
+  // Run as it is, it still checks for no update.
+  expect(envs).toEqual([{ AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }])
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: shares(13, 39) })).toBeTruthy()
   await ui.unmount()
@@ -1108,6 +1126,228 @@ test('a surface without panes gets the quota in its text too', async ($, on) => 
   await clock.advance(5_000)
   const ran = await $.command.run(RUN)
   expect(ran.text).toMatch(
-    /額度（上次更新: \d\d\/\d\d \d\d:\d\d）\n- Claude：已使用 12% · 週 40%\n- agy Gemini：已使用 0% · 週 67%\n- agy Claude：已使用 13% · 週 39%/,
+    /額度（上次更新: \d\d\/\d\d \d\d:\d\d）\nAgent\n- Claude：已使用 12% · 週 40%\n- agy Gemini：已使用 0% · 週 67%\n- agy Claude：已使用 13% · 週 39%/,
+  )
+})
+
+// ---------------------------------------------------------------- the Colab section
+
+/** A moment as the pane writes it, in local time: `01/15 16:00`. */
+function clockAt(ms: number): string {
+  const d = new Date(ms)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${two(d.getMonth() + 1)}/${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
+}
+
+/** The shell line the mod runs `colab usage` with. */
+const COLAB_LINE = 'export PATH=$HOME/.local/bin:$PATH; exec colab usage </dev/null'
+
+/** What `colab usage` prints. */
+const COLAB_OUT = [
+  'Current balance: 1,234.50 compute units',
+  'Usage rate: 1.84/hr',
+  'Active assignments: 1',
+  '',
+].join('\n')
+
+/** What colab prints when its sign-in has gone stale, its input closed. */
+const COLAB_SIGN_IN = {
+  exitCode: 1,
+  stderr: [
+    '',
+    'To authorize colab-cli, visit this URL in any browser:',
+    '',
+    '  https://accounts.google.com/o/oauth2/auth?response_type=code',
+    '',
+    'After approving, Google will display an authorization code.',
+    'Enter the authorization code: EOFError',
+  ].join('\n'),
+}
+
+test('below the quota, a Colab section shows the compute units colab gives', async ($, on) => {
+  const { clock, colabRuns } = engine(on, {
+    rateLimits: CLAUDE_LIMITS,
+    agy: AGY_OUT,
+    colab: { stdout: COLAB_OUT },
+  })
+  await startWithShell($)
+  await clock.advance(5_000)
+
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: /Colab$/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: '餘額 1234.50 · 執行中 1 台' })).toBeTruthy()
+    // Under the quota's title, two parts: the agents, then the compute, after every agent row.
+    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    const at = (text: string) => texts.indexOf(text)
+    expect(at('Agent')).toBeGreaterThan(at('額度'))
+    expect(texts.findIndex(t => /Claude$/.test(t))).toBeGreaterThan(at('Agent'))
+    expect(at('算力')).toBeGreaterThan(texts.findIndex(t => /agy Claude$/.test(t)))
+    expect(texts.findIndex(t => /Colab$/.test(t))).toBeGreaterThan(at('算力'))
+    // One update time for both parts, on the title's line, at its right.
+    expect(texts.filter(t => t.startsWith('上次更新'))).toHaveLength(1)
+    expect(texts[at('額度') + 1]).toMatch(/^上次更新: \d\d\/\d\d \d\d:\d\d$/)
+    expect((await ui.find({ key: 'quota:head' }))?.props.justifyContent).toBe('space-between')
+    await ui.unmount()
+  }
+  // Run once by the shell, its input closed so a stale sign-in cannot wait for a code.
+  expect(colabRuns).toEqual([{ argv: ['sh', '-c', COLAB_LINE], stdin: '' }])
+
+  // Every 15 minutes after that, by one session alone.
+  await clock.advance(14 * 60_000)
+  expect(colabRuns).toHaveLength(1)
+  await clock.advance(60_000 + 5_000)
+  expect(colabRuns).toHaveLength(2)
+})
+
+test('an account with nothing running says no runtime', async ($, on) => {
+  const out = 'Current balance: 200.00 compute units\nUsage rate: 0.00/hr\nActive assignments: 0\n'
+  const { clock } = engine(on, { agy: AGY_OUT, colab: { stdout: out } })
+  await startWithShell($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '餘額 200.00' })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('on Windows colab runs in WSL, through the windowless launcher', async ($, on) => {
+  const { clock, colabRuns } = engine(on, {
+    agy: AGY_OUT,
+    colab: { stdout: COLAB_OUT },
+    windows: { built: true },
+  })
+  await startWithShell($)
+  await clock.advance(5_000)
+  expect(colabRuns.map(r => r.argv)).toEqual([
+    [LAUNCHER, 'C:\\Windows\\System32\\wsl.exe', '--exec', 'sh', '-c', COLAB_LINE],
+  ])
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '餘額 1234.50 · 執行中 1 台' })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('with no colab on the machine there is no Colab section, and it is asked again only hourly', async ($, on) => {
+  const { clock, colabRuns } = engine(on, { rateLimits: CLAUDE_LIMITS, agy: AGY_OUT })
+  await startWithShell($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '算力' })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /Colab$/ })).toBeFalsy()
+  // The agents' part stands as it is.
+  expect(await ui.find({ type: 'Text', text: 'Agent' })).toBeTruthy()
+  await ui.unmount()
+  const ran = await $.command.run(RUN)
+  expect(ran.text ?? '').not.toMatch(/Colab/)
+  expect(colabRuns).toHaveLength(1)
+
+  await clock.advance(30 * 60_000)
+  expect(colabRuns).toHaveLength(1)
+  await clock.advance(30 * 60_000 + 5_000)
+  expect(colabRuns).toHaveLength(2)
+})
+
+test('a stale Colab sign-in is said as such, and colab is asked again at the next agy read', async ($, on) => {
+  const { clock, colabRuns } = engine(on, { agy: AGY_OUT, colab: COLAB_SIGN_IN })
+  await startWithShell($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '算力' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: '需要重新登入 Colab' })).toBeTruthy()
+  await ui.unmount()
+
+  // No timer of its own: agy read fine, so both are read again 15 minutes on.
+  await clock.advance(14 * 60_000)
+  expect(colabRuns).toHaveLength(1)
+  await clock.advance(60_000 + 5_000)
+  expect(colabRuns).toHaveLength(2)
+})
+
+test('Colab is read with agy, on one schedule, so the quota has one update time', async ($, on) => {
+  const { clock, runs, colabRuns } = engine(on, {
+    agy: AGY_OUT,
+    colab: { stdout: COLAB_OUT },
+    records: {
+      // An older version's Colab reading, with a schedule of its own: not followed any more.
+      'quota:colab': { balance: 88.5, readAt: NOW - 60_000, retryAt: NOW + 60 * 60_000 },
+    },
+  })
+  await startWithShell($)
+  await clock.advance(5_000)
+  // agy was due, so Colab was read with it, its own schedule notwithstanding.
+  expect(runs).toHaveLength(1)
+  expect(colabRuns).toHaveLength(1)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const stamps = (await ui.findAll({ type: 'Text' })).map(t => t.text).filter(t => t.startsWith('上次更新'))
+  // The time of this read (08:00), not the older Colab reading's (07:59).
+  expect(stamps).toEqual([`上次更新: ${clockAt(NOW)}`])
+  await ui.unmount()
+
+  // Every read after that reads both.
+  for (const reads of [2, 3, 4]) {
+    await clock.advance(15 * 60_000 + 5_000)
+    expect(runs).toHaveLength(reads)
+    expect(colabRuns).toHaveLength(reads)
+  }
+})
+
+test('while agy fails, Colab is read again with it five minutes on', async ($, on) => {
+  const { clock, runs, colabRuns } = engine(on, { colab: { stdout: COLAB_OUT } })
+  await startWithShell($)
+  await clock.advance(5_000)
+  expect(colabRuns).toHaveLength(1)
+  await clock.advance(4 * 60_000)
+  expect(colabRuns).toHaveLength(1)
+  await clock.advance(60_000 + 5_000)
+  expect(runs).toHaveLength(2)
+  expect(colabRuns).toHaveLength(2)
+})
+
+test('a Colab read that fails after one that worked says so in place of the figures', async ($, on) => {
+  const { clock } = engine(on, {
+    agy: AGY_OUT,
+    colab: { exitCode: 1, stderr: 'network unreachable' },
+    records: {
+      // Another session's reading, due again.
+      'quota:colab': { balance: 150, perHour: 0, active: 0, readAt: NOW - 20 * 60_000, retryAt: NOW - 1 },
+    },
+  })
+  await startWithShell($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '讀不到 Colab 額度' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^餘額/ })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('a fresh Colab reading in the store is shown without running colab', async ($, on) => {
+  const { clock, colabRuns } = engine(on, {
+    agy: AGY_OUT,
+    colab: { stdout: COLAB_OUT },
+    records: {
+      // Another session read both a minute ago: the next read is due 14 minutes on.
+      'quota:agy': { lines: [], readAt: NOW - 60_000, retryAt: NOW + 14 * 60_000 },
+      'quota:colab': { balance: 88.5, perHour: 0, active: 0, readAt: NOW - 60_000 },
+    },
+  })
+  await startWithShell($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '餘額 88.50' })).toBeTruthy()
+  await ui.unmount()
+  expect(colabRuns).toEqual([])
+})
+
+test('a surface without panes gets the Colab units in its text too', async ($, on) => {
+  const { clock } = engine(on, {
+    isPlaced: false,
+    rateLimits: CLAUDE_LIMITS,
+    agy: AGY_OUT,
+    colab: { stdout: COLAB_OUT },
+  })
+  await $.session.start({ cwd: 'C:/work/mod', surface: 'desktop', isInteractive: true })
+  await clock.advance(5_000)
+  const ran = await $.command.run(RUN)
+  expect(ran.text).toMatch(
+    /- agy Claude：已使用 13% · 週 39%\n算力\n- Colab：餘額 1234.50 · 執行中 1 台\n/,
   )
 })
