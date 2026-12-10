@@ -514,7 +514,7 @@ test('a session that finished is unread until it is marked read', async ($, on) 
   const two = (n: number) => String(n).padStart(2, '0')
   const stamp = `${two(at.getMonth() + 1)}/${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`
   expect(await ui.find({ type: 'Text', text: 'report' })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: `${stamp} 跑完` })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: `${stamp} 完成` })).toBeTruthy()
   expect(await ui.find({ type: 'Button', text: '已讀' })).toBeTruthy()
   // Unread is its own state: the row does not say idle as well.
   expect(await ui.find({ type: 'Text', text: /閒置/ })).toBeFalsy()
@@ -525,7 +525,7 @@ test('a session that finished is unread until it is marked read', async ($, on) 
   expect(await ui.find({ type: 'Text', text: /閒置/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: '1 個等你回應' })).toBeTruthy()
   // Read, it still says when it finished.
-  expect(await ui.find({ type: 'Text', text: `${stamp} 跑完` })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: `${stamp} 完成` })).toBeTruthy()
   await ui.unmount()
 })
 
@@ -949,6 +949,13 @@ test('the quota section shows Claude and agy, each bar filled by its five-hour s
     expect(await ui.find({ key: 'bar:agy:agy Gemini' })).toBeFalsy()
     // Beside the title: when agy was last read.
     expect(await ui.find({ type: 'Text', text: /^上次更新: \d\d\/\d\d \d\d:\d\d$/ })).toBeTruthy()
+    // At each row's right end, when its week starts over, in local time.
+    const resetOf = async (key: string) => (await ui.find({ key }))?.text
+    expect(await resetOf('reset:claude:Claude')).toBe(clockAt(Date.parse('2027-01-20T00:00:00Z')))
+    expect(await resetOf('reset:agy:agy Gemini')).toBe(clockAt(Date.parse('2027-01-20T06:26:58Z')))
+    expect(await resetOf('reset:agy:agy Claude')).toBe(clockAt(Date.parse('2027-01-21T16:23:18Z')))
+    // The column goes unnamed: the time after the week's share says what it is.
+    expect(await ui.find({ type: 'Text', text: '週重置' })).toBeFalsy()
     // Below every session.
     const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
     expect(texts.indexOf('額度')).toBeGreaterThan(texts.indexOf('等你回應 1'))
@@ -968,21 +975,60 @@ test('in a narrow pane the bar goes under the figures, which stay whole', async 
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, bodyColumns } })
     const track = await ui.find({ key: 'track:claude:Claude' })
     const figures = await ui.find({ type: 'Text', text: shares(12, 40) })
+    const reset = await ui.find({ key: 'reset:claude:Claude' })
     await ui.unmount()
-    return { track, figures }
+    return { track, figures, reset }
   }
-  // Wide: one line, the bar growing between the name and the figures.
+  // Wide: one line, the bar growing between the name and the figures, the reset after them.
   const wide = await at(80)
   expect(wide.figures).toBeTruthy()
   expect(wide.track?.props.flexGrow).toBe(1)
   expect(wide.track?.props.marginLeft).toBe(0)
+  expect(wide.reset?.props.minWidth).toBe(8)
   // Darker than the theme's gray, so the filled stretch stands out.
   expect(wide.track?.props.backgroundColor).toBe('#707070')
-  // Narrow: the figures keep the first line, the bar runs beneath, under the name.
+  // Still one line at 55 columns: the name, a short bar, the figures and the reset.
+  expect((await at(55)).track?.props.marginLeft).toBe(0)
+  // Narrow: the figures keep the first line, the bar runs beneath, under the name, the reset beside it.
   const narrow = await at(40)
   expect(narrow.figures).toBeTruthy()
-  expect(narrow.track?.props.flexGrow).toBe(0)
+  expect(narrow.track?.props.flexGrow).toBe(1)
   expect(narrow.track?.props.marginLeft).toBe(2)
+  expect(narrow.reset).toBeTruthy()
+})
+
+test('a week past its reset says no reset until it is read again, and keeps the column', async ($, on) => {
+  const { clock } = engine(on, {
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: 12, resetsAt: '2027-01-15T10:00:00Z' },
+      // The week starts over a minute on.
+      { kind: 'seven_day', percentUsed: 40, resetsAt: new Date(NOW + 60_000).toISOString() },
+    ],
+    agy: AGY_OUT,
+  })
+  await startWithShell($)
+  await clock.advance(5_000)
+  await clock.advance(2 * 60_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: shares(12, 0) })).toBeTruthy()
+  // The column stays, empty, so the rows stay lined up; agy's resets are still ahead.
+  const claude = await ui.find({ key: 'reset:claude:Claude' })
+  expect(claude?.props.minWidth).toBe(8)
+  expect(claude?.text ?? '').toBe('')
+  expect(await ui.find({ type: 'Text', text: clockAt(NOW + 60_000) })).toBeFalsy()
+  expect((await ui.find({ key: 'reset:agy:agy Gemini' }))?.text).toBe(clockAt(Date.parse('2027-01-20T06:26:58Z')))
+  await ui.unmount()
+})
+
+test('with no reset ahead in any row, there is no reset column', async ($, on) => {
+  const { clock } = engine(on, {})
+  await startWithShell($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '還沒有讀數' })).toBeTruthy()
+  expect(await ui.find({ key: 'reset:claude:Claude' })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: '週重置' })).toBeFalsy()
+  await ui.unmount()
 })
 
 test('agy is read every 15 minutes, and not while a reading in the store is fresh', async ($, on) => {
@@ -1126,7 +1172,7 @@ test('a surface without panes gets the quota in its text too', async ($, on) => 
   await clock.advance(5_000)
   const ran = await $.command.run(RUN)
   expect(ran.text).toMatch(
-    /額度（上次更新: \d\d\/\d\d \d\d:\d\d）\nAgent\n- Claude：已使用 12% · 週 40%\n- agy Gemini：已使用 0% · 週 67%\n- agy Claude：已使用 13% · 週 39%/,
+    /額度（上次更新: \d\d\/\d\d \d\d:\d\d）\nAgent\n- Claude：已使用 12% · 週 40% · 週重置 \d\d\/\d\d \d\d:\d\d\n- agy Gemini：已使用 0% · 週 67% · 週重置 \d\d\/\d\d \d\d:\d\d\n- agy Claude：已使用 13% · 週 39% · 週重置 \d\d\/\d\d \d\d:\d\d/,
   )
 })
 
@@ -1348,6 +1394,6 @@ test('a surface without panes gets the Colab units in its text too', async ($, o
   await clock.advance(5_000)
   const ran = await $.command.run(RUN)
   expect(ran.text).toMatch(
-    /- agy Claude：已使用 13% · 週 39%\n算力\n- Colab：餘額 1234.50 · 執行中 1 台\n/,
+    /- agy Claude：已使用 13% · 週 39% · 週重置 \d\d\/\d\d \d\d:\d\d\n算力\n- Colab：餘額 1234.50 · 執行中 1 台\n/,
   )
 })
