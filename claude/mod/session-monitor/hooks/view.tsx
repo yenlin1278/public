@@ -100,10 +100,24 @@ const QUOTA_TRACK = '#707070'
 /** Columns for a quota row's name: the longest, `● agy Gemini`, and one to spare. */
 const QUOTA_NAME_WIDTH = 13
 /**
- * The least width that holds a quota row on one line: its name, a bar worth
- * reading, and `已使用 100% · 週 100%`. Narrower, the bar goes on a line of its own.
+ * The least columns for when a row's week starts over, `12/13 14:26`, at the
+ * row's right end: about its width, so it sits close to the figures, and kept
+ * by a row that has none, so the bars and figures stay lined up. A terminal
+ * gives each of its 11 marks a cell; a desktop's digits are narrower, and the
+ * column grows to the text should a face draw it wider.
  */
-const QUOTA_ONE_LINE_WIDTH = 48
+const QUOTA_RESET_WIDTH = { terminal: 11, desktop: 8 } as const
+/**
+ * What a reset is, in the text summary, where a bare time would say nothing;
+ * the pane's column goes unnamed, after the week's share.
+ */
+const QUOTA_RESET_TITLE = '週重置'
+/**
+ * The least width that holds a quota row on one line: its name, a short bar,
+ * `已使用 100% · 週 100%` and the week's reset. Narrower, the bar goes on a line
+ * of its own, with the reset.
+ */
+const QUOTA_ONE_LINE_WIDTH = 55
 /** As wide as a digit in tabular figures, so the shares line up. */
 const FIGURE_SPACE = ' '
 
@@ -120,8 +134,11 @@ function shareText(used: number | undefined, isPadded: boolean): string {
   return isPadded ? text.padStart(4, FIGURE_SPACE) : text
 }
 
-/** One quota row as drawn: its line, what it says, and the five-hour share its bar fills. */
-type QuotaRow = { line: QuotaLine; text: string; used?: number }
+/**
+ * One quota row as drawn: its line, what it says, the five-hour share its bar
+ * fills, and when its week starts over (`12/13 14:26`), where that is still ahead.
+ */
+type QuotaRow = { line: QuotaLine; text: string; used?: number; reset?: string }
 
 /**
  * The Agent part's rows, Claude first, a row standing in for a source with
@@ -137,10 +154,13 @@ function quotaRowsOf(
   const rowOf = (line: QuotaLine): QuotaRow => {
     const fiveHour = usedOf(line.fiveHour, now)
     const week = usedOf(line.week, now)
+    const weekResets = line.week?.resetsAt ?? 0
     return {
       line,
       used: fiveHour,
       text: `已使用 ${shareText(fiveHour, isPadded)} · 週 ${shareText(week, isPadded)}`,
+      // Past it, the next is not known until the source is read again.
+      ...(weekResets > now ? { reset: clockTime(weekResets) } : {}),
     }
   }
   const claude: QuotaRow[] = q.claude?.lines.length
@@ -322,7 +342,7 @@ function factOf(r: Row, now: number): string {
     case 'unread':
     case 'idle':
       if (wasLimited(r)) return '額度已恢復'
-      return r.finishedAt > 0 ? `${clockTime(r.finishedAt)} 跑完` : ''
+      return r.finishedAt > 0 ? `${clockTime(r.finishedAt)} 完成` : ''
     case 'quiet':
       return `${ago(now - r.lastSeen)} 前最後回報`
   }
@@ -357,7 +377,7 @@ export function summaryText(
   const quotaLines = [
     `額度${updated ? `（${updated}）` : ''}`,
     AGENT_TITLE,
-    ...q.rows.map(r => `- ${r.line.name}：${r.text}`),
+    ...q.rows.map(r => `- ${r.line.name}：${r.text}${r.reset ? ` · ${QUOTA_RESET_TITLE} ${r.reset}` : ''}`),
     ...(colab ? [COMPUTE_TITLE, `- ${COLAB_NAME}：${colab.text}`] : []),
   ]
   return [sessionsText(snap, hiddenIds, seen), quotaLines.join('\n')].join('\n\n')
@@ -563,19 +583,23 @@ export function drawPane(on: On): void {
     // A desktop measures height in lines, so a third of one is a thin bar; a terminal's least is a cell.
     const barHeight = e.surface === 'terminal' ? 1 : 0.35
     const trackColor = e.surface === 'terminal' ? 'subtle' : QUOTA_TRACK
+    const resetWidth = QUOTA_RESET_WIDTH[e.surface === 'terminal' ? 'terminal' : 'desktop']
     const isStacked = width < QUOTA_ONE_LINE_WIDTH
+    // The reset column, where any row has a reset ahead; none, and the bars have its room.
+    const hasResets = quota.rows.some(r => r.reset)
 
     /**
      * One quota row: its name, a bar the five-hour window fills (the one that
-     * stops work first), and the shares used. On one line where there is room;
-     * in a narrow pane the bar goes beneath, so the figures are never cut.
+     * stops work first), the shares used, and when the week starts over, at
+     * the right end. On one line where there is room; in a narrow pane the bar
+     * goes beneath, with the reset, so the figures are never cut.
      */
-    const quotaRowOf = ({ line, text, used }: QuotaRow) => {
+    const quotaRowOf = ({ line, text, used, reset }: QuotaRow) => {
       const color = QUOTA_COLOR[line.source]
       const bar = (
         <Box
           key={`track:${line.source}:${line.name}`}
-          flexGrow={isStacked ? 0 : 1}
+          flexGrow={1}
           flexShrink={1}
           minWidth={4}
           height={barHeight}
@@ -603,6 +627,20 @@ export function drawPane(on: On): void {
           {text}
         </Text>
       )
+      const resetAt = hasResets ? (
+        <Box
+          key={`reset:${line.source}:${line.name}`}
+          minWidth={resetWidth}
+          flexShrink={0}
+          justifyContent="flex-end"
+        >
+          {reset ? (
+            <Text tabular dimColor>
+              {reset}
+            </Text>
+          ) : null}
+        </Box>
+      ) : null
       if (isStacked) {
         return (
           <Box key={`quota:${line.source}:${line.name}`} flexDirection="column">
@@ -612,7 +650,10 @@ export function drawPane(on: On): void {
               </Box>
               <Box flexShrink={0}>{figures}</Box>
             </Box>
-            {bar}
+            <Box flexDirection="row" alignItems="center" columnGap={2}>
+              {bar}
+              {resetAt}
+            </Box>
           </Box>
         )
       }
@@ -627,7 +668,11 @@ export function drawPane(on: On): void {
             {name}
           </Box>
           {bar}
-          <Box flexShrink={0}>{figures}</Box>
+          {/* The figures and the reset, a column apart: the reset reads with the week's share. */}
+          <Box flexDirection="row" flexShrink={0} columnGap={1}>
+            {figures}
+            {resetAt}
+          </Box>
         </Box>
       )
     }
@@ -676,7 +721,7 @@ export function drawPane(on: On): void {
           if (members.length === 0) return null
           return (
             <Box key={`group:${phase}`} flexDirection="column" rowGap="sm">
-              <Text dimColor weight="semibold" size="footnote">
+              <Text dimColor weight="semibold">
                 {PHASE[phase].word} {members.length}
               </Text>
               {members.map(r => rowOf(r, false))}
@@ -688,17 +733,17 @@ export function drawPane(on: On): void {
           {/* The title on the left, when it was last brought up to date on the
               right: once for both parts, as agy and Colab are read together. */}
           <Box key="quota:head" flexDirection="row" justifyContent="space-between" columnGap={1}>
-            <Text dimColor weight="semibold" size="footnote">
+            <Text dimColor weight="semibold">
               額度
             </Text>
             {updated ? (
-              <Text dimColor size="footnote">
+              <Text dimColor>
                 {updated}
               </Text>
             ) : null}
           </Box>
           <Box key="quota:agent" flexDirection="column" rowGap="sm">
-            <Text dimColor size="caption">
+            <Text dimColor>
               {AGENT_TITLE}
             </Text>
             {quota.rows.map(quotaRowOf)}
@@ -707,7 +752,7 @@ export function drawPane(on: On): void {
               used, so the row has figures and no bar. */}
           {colab ? (
             <Box key="quota:compute" flexDirection="column" rowGap="sm">
-              <Text dimColor size="caption">
+              <Text dimColor>
                 {COMPUTE_TITLE}
               </Text>
               <Box
