@@ -1,6 +1,13 @@
 import type { On } from 'claude-code'
 
-import type { Quota, QuotaLine, QuotaWindow, SessionRecord, Snapshot } from '../types'
+import type {
+  ColabReading,
+  Quota,
+  QuotaLine,
+  QuotaWindow,
+  SessionRecord,
+  Snapshot,
+} from '../types'
 import { beat, editHidden, markRead } from './heartbeat'
 import { isNotifyAllowed, setDiscordOn } from './notify'
 import {
@@ -117,9 +124,10 @@ function shareText(used: number | undefined, isPadded: boolean): string {
 type QuotaRow = { line: QuotaLine; text: string; used?: number }
 
 /**
- * The quota section's rows, Claude first, a row standing in for a source with
- * nothing to show yet; and when it was last brought up to date: when agy was
- * last read, as Claude's figures follow every response (0 before any reading).
+ * The Agent part's rows, Claude first, a row standing in for a source with
+ * nothing to show yet; and when the quota was last brought up to date: when
+ * agy and Colab, read together, were last read, as Claude's figures follow
+ * every response (0 before any reading).
  */
 function quotaRowsOf(
   q: Quota,
@@ -141,12 +149,45 @@ function quotaRowsOf(
   const agy: QuotaRow[] = q.agy?.lines.length
     ? q.agy.lines.map(rowOf)
     : [{ line: { source: 'agy', name: 'agy' }, text: q.agy?.error ? '讀不到額度' : '讀取中…' }]
-  return { rows: [...claude, ...agy], updatedAt: q.agy?.readAt || q.claude?.readAt || 0 }
+  const toolsAt = Math.max(q.agy?.readAt ?? 0, q.colab?.readAt ?? 0)
+  return { rows: [...claude, ...agy], updatedAt: toolsAt || q.claude?.readAt || 0 }
 }
 
-/** What the quota section says beside its title: `上次更新: 12/09 13:30`, or nothing before a reading. */
+/** What the quota section says on its title's line: `上次更新: 12/09 13:30`, or nothing before a reading. */
 function updatedText(updatedAt: number): string {
   return updatedAt > 0 ? `上次更新: ${clockTime(updatedAt)}` : ''
+}
+
+/**
+ * The quota section's two parts, under its title, each named for what its
+ * rows are: the agents whose use is capped (Claude, agy), and the compute the
+ * account buys (Colab).
+ */
+const AGENT_TITLE = 'Agent'
+const COMPUTE_TITLE = '算力'
+
+/** The Colab row's dot: Colab's amber, apart from Claude's orange and agy's blue. */
+const COLAB_COLOR = '#f9ab00'
+/** The Colab row's name. */
+const COLAB_NAME = 'Colab'
+
+/** The Colab row as drawn: what it says, and whether that is a failure. */
+type ColabRow = { text: string; isError: boolean }
+
+/**
+ * The Colab row, or `undefined` where the quota section has no compute part:
+ * colab not on this machine, or no answer from it yet. The figures are the
+ * last that were read; a failure since says so in their place.
+ */
+function colabRowOf(c: ColabReading | undefined): ColabRow | undefined {
+  if (!c || c.isMissing) return undefined
+  if (c.error) return { text: c.error, isError: true }
+  if (c.balance === undefined) return undefined
+  // The balance alone, and the runtimes while any run: the rate per hour goes unsaid.
+  const text = [`餘額 ${c.balance.toFixed(2)}`, c.active ? `執行中 ${c.active} 台` : '']
+    .filter(Boolean)
+    .join(' · ')
+  return { text, isError: false }
 }
 
 /** The seat the pane was last drawn in; unknown after a reload. */
@@ -312,9 +353,12 @@ export function summaryText(
 ): string {
   const q = quotaRowsOf(quota, snap.now, false)
   const updated = updatedText(q.updatedAt)
+  const colab = colabRowOf(quota.colab)
   const quotaLines = [
     `額度${updated ? `（${updated}）` : ''}`,
+    AGENT_TITLE,
     ...q.rows.map(r => `- ${r.line.name}：${r.text}`),
+    ...(colab ? [COMPUTE_TITLE, `- ${COLAB_NAME}：${colab.text}`] : []),
   ]
   return [sessionsText(snap, hiddenIds, seen), quotaLines.join('\n')].join('\n\n')
 }
@@ -512,8 +556,10 @@ export function drawPane(on: On): void {
     // Read here, past the widget, so only the full pane redraws each second.
     const left = await readCountdown($)
     const isDiscordOn = await readDiscordOn($)
-    const quota = quotaRowsOf(await readQuota($), snap.now, true)
+    const held = await readQuota($)
+    const quota = quotaRowsOf(held, snap.now, true)
     const updated = updatedText(quota.updatedAt)
+    const colab = colabRowOf(held.colab)
     // A desktop measures height in lines, so a third of one is a thin bar; a terminal's least is a cell.
     const barHeight = e.surface === 'terminal' ? 1 : 0.35
     const trackColor = e.surface === 'terminal' ? 'subtle' : QUOTA_TRACK
@@ -639,7 +685,9 @@ export function drawPane(on: On): void {
         })}
         {/* Always here, below every session, whatever the list holds. */}
         <Box flexDirection="column" rowGap="sm">
-          <Box flexDirection="row" columnGap={1}>
+          {/* The title on the left, when it was last brought up to date on the
+              right: once for both parts, as agy and Colab are read together. */}
+          <Box key="quota:head" flexDirection="row" justifyContent="space-between" columnGap={1}>
             <Text dimColor weight="semibold" size="footnote">
               額度
             </Text>
@@ -649,7 +697,42 @@ export function drawPane(on: On): void {
               </Text>
             ) : null}
           </Box>
-          {quota.rows.map(quotaRowOf)}
+          <Box key="quota:agent" flexDirection="column" rowGap="sm">
+            <Text dimColor size="caption">
+              {AGENT_TITLE}
+            </Text>
+            {quota.rows.map(quotaRowOf)}
+          </Box>
+          {/* Where colab answers on this machine. Compute units have no share
+              used, so the row has figures and no bar. */}
+          {colab ? (
+            <Box key="quota:compute" flexDirection="column" rowGap="sm">
+              <Text dimColor size="caption">
+                {COMPUTE_TITLE}
+              </Text>
+              <Box
+                key="colab:row"
+                flexDirection={isStacked ? 'column' : 'row'}
+                justifyContent="space-between"
+                columnGap={2}
+              >
+                <Box flexShrink={1} minWidth={0} overflow="hidden">
+                  <Text wrap="truncate-end">
+                    <Text color={COLAB_COLOR}>●</Text> {COLAB_NAME}
+                  </Text>
+                </Box>
+                <Box flexShrink={0} marginLeft={isStacked ? 2 : 0}>
+                  {colab.isError ? (
+                    <Text color="warning">{colab.text}</Text>
+                  ) : (
+                    <Text tabular dimColor>
+                      {colab.text}
+                    </Text>
+                  )}
+                </Box>
+              </Box>
+            </Box>
+          ) : null}
         </Box>
       </Box>
     )

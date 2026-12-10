@@ -19,10 +19,22 @@ export const CLAUDE_QUOTA_KEY = 'quota:claude'
 /** agy's quota, as the session that last ran `agy usage` wrote it. */
 export const AGY_QUOTA_KEY = 'quota:agy'
 
-/** How often agy's quota is read, by whichever session gets to it first. */
+/**
+ * How often agy's quota is read, and Colab's compute units with it, by
+ * whichever session gets to it first.
+ */
 export const AGY_EVERY_MS = 15 * 60_000
-/** How soon a failed agy read, or one whose session never finished it, is tried again. */
+/** How soon a failed agy read, or one whose session never finished it, is tried again, Colab's with it. */
 export const AGY_RETRY_MS = 5 * 60_000
+
+/** The Colab account's compute units, as the session that last ran `colab usage` wrote them. */
+export const COLAB_QUOTA_KEY = 'quota:colab'
+/**
+ * How soon a machine where colab has never answered is asked again, at the
+ * first agy read due then: rarely, as on Windows each try starts WSL, and most
+ * machines have no colab at all.
+ */
+export const COLAB_MISSING_RETRY_MS = 60 * 60_000
 
 /** How often each session writes its record. */
 export const BEAT_MS = 5_000
@@ -74,7 +86,7 @@ const countdown = atom({ plugin: 'session-monitor', key: 'countdown' } as const,
 /** Whether Discord is told, mirrored from the shared store: what the pane's button shows. */
 const discordOn = atom({ plugin: 'session-monitor', key: 'discordOn' } as const, true)
 
-/** The Claude and agy quota, mirrored from the shared store: what the pane's quota section draws. */
+/** The Claude, agy and Colab quota, mirrored from the shared store: what the pane's quota sections draw. */
 const quota = atom({ plugin: 'session-monitor', key: 'quota' } as const, {}, { shape: 'quota-1' })
 
 // A read made while the pane draws subscribes the drawing: a later write draws it again.
