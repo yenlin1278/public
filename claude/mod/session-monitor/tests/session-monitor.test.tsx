@@ -966,7 +966,7 @@ test('the quota section shows Claude and agy, each bar filled by its five-hour s
   expect(runs).toEqual([['agy', 'usage']])
 })
 
-test('in a narrow pane the bar goes under the figures, which stay whole', async ($, on) => {
+test('every quota row has two lines at any width: name and figures, then the bar and the reset', async ($, on) => {
   const { clock } = engine(on, { rateLimits: CLAUDE_LIMITS, agy: AGY_OUT })
   await startWithShell($)
   await clock.advance(5_000)
@@ -979,22 +979,16 @@ test('in a narrow pane the bar goes under the figures, which stay whole', async 
     await ui.unmount()
     return { track, figures, reset }
   }
-  // Wide: one line, the bar growing between the name and the figures, the reset after them.
-  const wide = await at(80)
-  expect(wide.figures).toBeTruthy()
-  expect(wide.track?.props.flexGrow).toBe(1)
-  expect(wide.track?.props.marginLeft).toBe(0)
-  expect(wide.reset?.props.minWidth).toBe(8)
-  // Darker than the theme's gray, so the filled stretch stands out.
-  expect(wide.track?.props.backgroundColor).toBe('#707070')
-  // Still one line at 55 columns: the name, a short bar, the figures and the reset.
-  expect((await at(55)).track?.props.marginLeft).toBe(0)
-  // Narrow: the figures keep the first line, the bar runs beneath, under the name, the reset beside it.
-  const narrow = await at(40)
-  expect(narrow.figures).toBeTruthy()
-  expect(narrow.track?.props.flexGrow).toBe(1)
-  expect(narrow.track?.props.marginLeft).toBe(2)
-  expect(narrow.reset).toBeTruthy()
+  // Wide or narrow, the same: the bar on the second line, set in under the name, growing up to the reset.
+  for (const bodyColumns of [120, 80, 40]) {
+    const row = await at(bodyColumns)
+    expect(row.figures).toBeTruthy()
+    expect(row.track?.props.flexGrow).toBe(1)
+    expect(row.track?.props.marginLeft).toBe(2)
+    expect(row.reset?.props.minWidth).toBe(8)
+    // Darker than the theme's gray, so the filled stretch stands out.
+    expect(row.track?.props.backgroundColor).toBe('#707070')
+  }
 })
 
 test('a week past its reset says no reset until it is read again, and keeps the column', async ($, on) => {
@@ -1270,6 +1264,23 @@ test('on Windows colab runs in WSL, through the windowless launcher', async ($, 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: '餘額 1234.50 · 執行中 1 台' })).toBeTruthy()
   await ui.unmount()
+})
+
+test('the Colab row is one line at any width, as an agent row\'s first', async ($, on) => {
+  const { clock } = engine(on, { rateLimits: CLAUDE_LIMITS, agy: AGY_OUT, colab: { stdout: COLAB_OUT } })
+  await startWithShell($)
+  await clock.advance(5_000)
+  const at = async (bodyColumns: number) => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, bodyColumns } })
+    const row = await ui.find({ key: 'colab:row' })
+    const figures = await ui.find({ type: 'Text', text: '餘額 1234.50 · 執行中 1 台' })
+    await ui.unmount()
+    return { direction: row?.props.flexDirection, hasFigures: Boolean(figures) }
+  }
+  // It has no bar, so no second line: its name, and its figures at the right, however narrow.
+  for (const bodyColumns of [80, 34, 28, 20]) {
+    expect(await at(bodyColumns)).toEqual({ direction: 'row', hasFigures: true })
+  }
 })
 
 test('with no colab on the machine there is no Colab section, and it is asked again only hourly', async ($, on) => {
