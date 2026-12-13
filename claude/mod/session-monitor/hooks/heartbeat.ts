@@ -7,6 +7,7 @@ import {
   LEGACY_HIDDEN_KEY,
   MAX_TASKS,
   RECORD_PREFIX,
+  REMOTE_KEY,
   SEEN_KEY,
   TICKS_PER_BEAT,
   readCountdown,
@@ -23,6 +24,7 @@ import {
 } from './state'
 import { isDiscordOn, noticesOf, sendNotice } from './notify'
 import { syncQuota } from './quota'
+import { remoteReadingOf, syncRemote } from './remote'
 import { sessionTitle } from './title'
 import { clip, field, isArtifactWatch, num, str } from './util'
 
@@ -146,6 +148,8 @@ async function beatOnce($: Engine): Promise<void> {
   if (isOn !== (await readDiscordOn($))) await writeDiscordOn($, isOn)
   // The quota section's figures; a miss leaves what the last beat read.
   await syncQuota($, now).catch(() => undefined)
+  // The cloud and other computers' sessions; a miss leaves what the last listing found.
+  await syncRemote($, now).catch(() => undefined)
 }
 
 /** Every live record in the store. Ended and long-silent ones are removed on the way. */
@@ -253,17 +257,25 @@ async function sharedHidden($: Engine): Promise<Marks> {
  * Follows what another session's pane marked. Forgets sessions that are gone,
  * and puts back on the list a hidden session that started a turn since it was
  * hidden: one that woke up.
+ *
+ * A session elsewhere counts as there while the last listing of them holds
+ * it, fresh or not: one only a newer listing leaves out is gone, so a hidden
+ * one stays hidden while nothing lists them. It woke up once a listing saw its
+ * state change since it was hidden: it was idle then, so it did something.
  */
 function syncMarks($: Engine, sessions: readonly SessionRecord[]): Promise<void> {
   return queued(async () => {
     const byId = new Map(sessions.map(s => [s.id, s]))
+    const far = new Map(
+      (remoteReadingOf(await $.store.get(REMOTE_KEY))?.sessions ?? []).map(s => [s.id, s]),
+    )
     const hidden = await sharedHidden($)
     const seen = marksOf(await $.store.get(SEEN_KEY))
     // A session may have started since `sessions` was read: forget an id
     // only while the store still holds no live record for it.
     const gone = new Set<string>()
     for (const id of new Set([...Object.keys(hidden), ...Object.keys(seen)])) {
-      if (byId.has(id)) continue
+      if (byId.has(id) || far.has(id)) continue
       const rec = asRecord(await $.store.get(RECORD_PREFIX + id))
       if (!rec || rec.endedAt) gone.add(id)
     }
@@ -271,7 +283,8 @@ function syncMarks($: Engine, sessions: readonly SessionRecord[]): Promise<void>
       Object.entries(hidden)
         .filter(([id, at]) => {
           const rec = byId.get(id)
-          return rec !== undefined && Math.max(rec.turnStartedAt, rec.lastPromptAt) > at
+          if (rec) return Math.max(rec.turnStartedAt, rec.lastPromptAt) > at
+          return (far.get(id)?.since ?? 0) > at
         })
         .map(([id]) => id),
     )

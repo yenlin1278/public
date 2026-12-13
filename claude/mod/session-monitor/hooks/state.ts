@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import type { BgTask, LocalInfo, Quota, Snapshot } from '../types'
+import type { BgTask, LocalInfo, Quota, RemoteReading, Snapshot } from '../types'
 
 type Engine = EngineInterface
 
@@ -35,6 +35,27 @@ export const COLAB_QUOTA_KEY = 'quota:colab'
  * machines have no colab at all.
  */
 export const COLAB_MISSING_RETRY_MS = 60 * 60_000
+
+/**
+ * The cloud sessions and the Remote Control sessions of other computers, as
+ * the session that last listed them wrote them.
+ */
+export const REMOTE_KEY = 'remote:sessions'
+/** How often they are listed, by whichever session gets to it first. */
+export const REMOTE_EVERY_MS = 30_000
+/** How long a session's claim on a listing holds before another may try. */
+export const REMOTE_CLAIM_MS = 20_000
+/** How soon a listing that failed is tried again, by any session. */
+export const REMOTE_RETRY_MS = 15_000
+/**
+ * How long a session where Remote Control is off leaves the listing to the
+ * others: turned on there, it lists again at most this long after.
+ */
+export const REMOTE_OFF_BACKOFF_MS = 2 * 60_000
+/** How long a session whose listing was refused leaves it to the others. */
+export const REMOTE_DENIED_BACKOFF_MS = 10 * 60_000
+/** A listing older than this is not shown: no session has listed them since. */
+export const REMOTE_STALE_MS = 2 * 60_000
 
 /** How often each session writes its record. */
 export const BEAT_MS = 5_000
@@ -88,6 +109,13 @@ const discordOn = atom({ plugin: 'session-monitor', key: 'discordOn' } as const,
 
 /** The Claude, agy and Colab quota, mirrored from the shared store: what the pane's quota sections draw. */
 const quota = atom({ plugin: 'session-monitor', key: 'quota' } as const, {}, { shape: 'quota-1' })
+
+/** The cloud and other computers' sessions, mirrored from the shared store: what the pane's section of them draws. */
+const remote = atom(
+  { plugin: 'session-monitor', key: 'remote' } as const,
+  { sessions: [], readAt: 0, retryAt: 0 },
+  { shape: 'remote-1' },
+)
 
 // A read made while the pane draws subscribes the drawing: a later write draws it again.
 
@@ -161,4 +189,12 @@ export async function readQuota($: Engine): Promise<Quota> {
 
 export async function writeQuota($: Engine, value: Quota): Promise<void> {
   await update($, quota, () => value)
+}
+
+export async function readRemote($: Engine): Promise<RemoteReading> {
+  return read($, remote)
+}
+
+export async function writeRemote($: Engine, value: RemoteReading): Promise<void> {
+  await update($, remote, () => value)
 }

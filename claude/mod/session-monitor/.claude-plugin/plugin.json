@@ -1,7 +1,7 @@
 {
   "name": "session-monitor",
-  "version": "0.3.2",
-  "description": "A pane listing every live Claude Code session on this machine, its state, and its background shells and subagents",
+  "version": "0.4.0",
+  "description": "A pane listing every live Claude Code session on this machine, its state, and its background shells and subagents, plus the cloud and other computers' sessions while Remote Control is on",
   "types": "./types/index.d.ts",
   "userConfig": {
     "discordNotify": {

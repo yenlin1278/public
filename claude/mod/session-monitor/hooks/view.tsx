@@ -5,17 +5,21 @@ import type {
   Quota,
   QuotaLine,
   QuotaWindow,
+  RemoteReading,
+  RemoteSession,
   SessionRecord,
   Snapshot,
 } from '../types'
 import { beat, editHidden, markRead } from './heartbeat'
 import { isNotifyAllowed, setDiscordOn } from './notify'
+import { remoteNote, remotePhase, shownRemote } from './remote'
 import {
   ONLINE_MS,
   readCountdown,
   readDiscordOn,
   readHidden,
   readQuota,
+  readRemote,
   readSeen,
   readShowHidden,
   readSnapshot,
@@ -202,6 +206,42 @@ function colabRowOf(c: ColabReading | undefined): ColabRow | undefined {
   return { text, isError: false }
 }
 
+/** The section of the cloud sessions and other computers' Remote Control sessions. */
+const REMOTE_TITLE = '雲端與其他電腦'
+/** Where such a session runs, on the line below its name. */
+const REMOTE_KIND: Record<RemoteSession['kind'], string> = { cloud: '雲端', remote: 'Remote Control' }
+
+/** How such a session is drawn: as a session here in that state, else its own word, gray. */
+function remoteLook(s: RemoteSession): Look {
+  const phase = remotePhase(s.status)
+  if (phase !== 'other') return PHASE[phase]
+  return { dot: '●', word: s.status || '不明', color: 'inactive' }
+}
+
+/** The one fact worth reading about such a session, as far as the listings saw it. */
+function remoteFactOf(s: RemoteSession, now: number): string {
+  const phase = remotePhase(s.status)
+  if (phase === 'busy' && s.since > 0) return `已跑 ${ago(now - s.since)}`
+  if (phase === 'idle' && s.finishedAt) return `${clockTime(s.finishedAt)} 完成`
+  return ''
+}
+
+/**
+ * The sessions the remote section lists, those the person hid apart, and what
+ * the section says when the listing holds none at all.
+ */
+function remoteOf(reading: RemoteReading, snap: Snapshot, hidden: ReadonlySet<string>) {
+  const titles = snap.sessions.filter(s => !s.endedAt).map(s => s.title)
+  const listed = shownRemote(reading, snap.now, titles)
+  const sessions = listed.filter(s => !hidden.has(s.id))
+  return {
+    sessions,
+    hidden: listed.filter(s => hidden.has(s.id)),
+    note: listed.length > 0 ? undefined : remoteNote(reading, snap.now),
+    waiting: sessions.filter(s => remotePhase(s.status) === 'waiting'),
+  }
+}
+
 /** The seat the pane was last drawn in; unknown after a reload. */
 let lastPlacement: string | undefined
 
@@ -362,6 +402,7 @@ export function summaryText(
   hiddenIds: readonly string[],
   seen: Readonly<Record<string, number>>,
   quota: Quota = {},
+  remote: RemoteReading = { sessions: [], readAt: 0, retryAt: 0 },
 ): string {
   const q = quotaRowsOf(quota, snap.now, false)
   const updated = updatedText(q.updatedAt)
@@ -372,18 +413,40 @@ export function summaryText(
     ...q.rows.map(r => `- ${r.line.name}：${r.text}${r.reset ? ` · ${QUOTA_RESET_TITLE} ${r.reset}` : ''}`),
     ...(colab ? [COMPUTE_TITLE, `- ${COLAB_NAME}：${colab.text}`] : []),
   ]
-  return [sessionsText(snap, hiddenIds, seen), quotaLines.join('\n')].join('\n\n')
+  const far = remoteOf(remote, snap, new Set(hiddenIds))
+  return [
+    sessionsText(snap, hiddenIds, seen, far.waiting.length),
+    remoteText(far, snap.now),
+    quotaLines.join('\n'),
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+/** The remote section as text: each session with where it runs and its state, else why there are none. */
+function remoteText(far: ReturnType<typeof remoteOf>, now: number): string {
+  if (far.sessions.length === 0) return far.note ? `${REMOTE_TITLE}\n${far.note}` : ''
+  return [
+    REMOTE_TITLE,
+    ...far.sessions.map(s => {
+      const fact = remoteFactOf(s, now)
+      return `- ${s.name}（${REMOTE_KIND[s.kind]}）：${remoteLook(s).word}${fact ? ` · ${fact}` : ''}`
+    }),
+  ].join('\n')
 }
 
 function sessionsText(
   snap: Snapshot,
   hiddenIds: readonly string[],
   seen: Readonly<Record<string, number>>,
+  remoteWaiting: number,
 ): string {
   const isHidden = new Set(hiddenIds)
   const rows = rowsOf(snap, seen, id => !isHidden.has(id))
   if (rows.length === 0) return emptyText(hiddenIds.length)
-  const c = countsOf(rows)
+  // A session elsewhere that waits on the person counts in the lead as one here does.
+  const counted = countsOf(rows)
+  const c = { ...counted, waiting: counted.waiting + remoteWaiting }
   const rest = restOf(c)
   const head = headlineOf(c)
   const lines = [`${[head.text, head.sub, rest].filter(Boolean).join('。')}。`]
@@ -415,14 +478,27 @@ export function drawPane(on: On): void {
     const isHidden = new Set(hiddenIds)
     const rows = rowsOf(snap, seen, id => !isHidden.has(id))
     const hiddenRows = rowsOf(snap, seen, id => isHidden.has(id))
-    const c = countsOf(rows)
+    const far = remoteOf(await readRemote($), snap, isHidden)
+    const hiddenCount = hiddenRows.length + far.hidden.length
+    // A session elsewhere that waits on the person counts in the lead as one here does.
+    const counted = countsOf(rows)
+    const c = { ...counted, waiting: counted.waiting + far.waiting.length }
     const head = headlineOf(c)
 
-    // The glance: what wants the person, then the first of them by name.
+    // The glance: what wants the person, then the first of them by name: one
+    // waiting here, else one waiting elsewhere, else one unread here.
     if (e.props.placement === 'widget') {
-      const urgent = rows.find(r => r.phase === 'waiting' || r.phase === 'unread')
+      const farWaiting = far.waiting[0]
+      const urgent =
+        rows.find(r => r.phase === 'waiting') ??
+        (farWaiting ? undefined : rows.find(r => r.phase === 'unread'))
       const second =
-        head.sub || (urgent ? `${PHASE[urgent.phase].word}：${nameOf(urgent)}` : restOf(c))
+        head.sub ||
+        (urgent
+          ? `${PHASE[urgent.phase].word}：${nameOf(urgent)}`
+          : farWaiting
+            ? `${PHASE.waiting.word}：${farWaiting.name}`
+            : restOf(c))
       return (
         <Box flexDirection="column">
           <Text weight="semibold" color={head.color}>
@@ -534,6 +610,72 @@ export function drawPane(on: On): void {
       )
     }
 
+    /**
+     * One session elsewhere: its name, then where it runs, and at the right
+     * its state and that state's one fact. As a session here, it can be hidden
+     * only while idle, and is put back from the hidden page; it has nothing to
+     * mark read, as no listing says what it answered.
+     */
+    const remoteRowOf = (s: RemoteSession, isHiddenPage: boolean) => {
+      const base = remoteLook(s)
+      const look: Look = isHiddenPage ? { dot: '○', word: base.word, isFaint: true } : base
+      const fact = remoteFactOf(s, snap.now)
+      const isIdle = remotePhase(s.status) === 'idle'
+      return (
+        <Box key={`remote:${s.id}`} flexDirection="column">
+          <Box flexDirection="row" justifyContent="space-between" columnGap={1}>
+            {/* minWidth 0 lets a long name shrink and truncate instead of pushing the buttons off. */}
+            <Box flexShrink={1} minWidth={0} overflow="hidden">
+              <Text wrap="truncate-end">
+                <Text color={look.color} dimColor={!look.color}>
+                  {look.dot}{' '}
+                </Text>
+                <Text weight={look.isFaint ? 'regular' : 'semibold'} dimColor={look.isFaint}>
+                  {s.name}
+                </Text>
+              </Text>
+            </Box>
+            <Box flexDirection="row" flexShrink={0} columnGap={1}>
+              {isHiddenPage ? (
+                <Button
+                  key={`unhide:${s.id}`}
+                  label="放回清單"
+                  onPress={() => editHidden($, list => list.filter(id => id !== s.id))}
+                />
+              ) : null}
+              {!isHiddenPage && isIdle ? (
+                <Button
+                  key={`hide:${s.id}`}
+                  label="隱藏"
+                  dimColor
+                  onPress={() =>
+                    editHidden($, list => (list.includes(s.id) ? list : [...list, s.id]))
+                  }
+                />
+              ) : null}
+            </Box>
+          </Box>
+          <Box flexDirection="row" justifyContent="space-between" columnGap={2} paddingLeft={2}>
+            <Box flexShrink={1} minWidth={0} overflow="hidden">
+              <Text dimColor wrap="truncate-end">
+                {REMOTE_KIND[s.kind]}
+              </Text>
+            </Box>
+            <Box flexDirection="row" flexShrink={0} columnGap={1}>
+              <Text color={look.color} dimColor={!look.color}>
+                {look.word}
+              </Text>
+              {fact ? (
+                <Text tabular dimColor>
+                  {fact}
+                </Text>
+              ) : null}
+            </Box>
+          </Box>
+        </Box>
+      )
+    }
+
     const width = Math.max(20, e.props.bodyColumns)
 
     // The hidden sessions have a page of their own. Looking at it changes
@@ -545,7 +687,7 @@ export function drawPane(on: On): void {
             <Box flexDirection="row" justifyContent="space-between" columnGap={2}>
               <Box flexShrink={1} minWidth={0} overflow="hidden">
                 <Text size="heading" weight="semibold" wrap="truncate-end">
-                  已隱藏 ({hiddenRows.length})
+                  已隱藏 ({hiddenCount})
                 </Text>
               </Box>
               <Box flexShrink={0}>
@@ -554,11 +696,12 @@ export function drawPane(on: On): void {
             </Box>
             <Text dimColor>開始跑新一輪的 session 會自動回到清單。</Text>
           </Box>
-          {hiddenRows.length === 0 ? (
+          {hiddenCount === 0 ? (
             <Text dimColor>沒有隱藏的 session。</Text>
           ) : (
             <Box flexDirection="column" rowGap="sm">
               {hiddenRows.map(r => rowOf(r, true))}
+              {far.hidden.map(s => remoteRowOf(s, true))}
             </Box>
           )}
         </Box>
@@ -670,7 +813,7 @@ export function drawPane(on: On): void {
             {/* Always there, so the row never shifts: 0 when nothing is hidden. */}
             <Button
               key="hidden-list"
-              label={`已隱藏 (${hiddenRows.length})`}
+              label={`已隱藏 (${hiddenCount})`}
               dimColor
               onPress={() => writeShowHidden($, true)}
             />
@@ -685,8 +828,8 @@ export function drawPane(on: On): void {
             ) : null}
           </Box>
         </Box>
-        {snap.now > 0 && rows.length === 0 ? (
-          <Text dimColor>{emptyText(hiddenRows.length)}</Text>
+        {snap.now > 0 && rows.length === 0 && far.sessions.length === 0 ? (
+          <Text dimColor>{emptyText(hiddenCount)}</Text>
         ) : null}
         {ORDER.map(phase => {
           const members = rows.filter(r => r.phase === phase)
@@ -700,6 +843,18 @@ export function drawPane(on: On): void {
             </Box>
           )
         })}
+        {/* The cloud and other computers' sessions, below this machine's: one
+            section, each row saying its state itself, as listed by a session
+            with Remote Control on. With none listed, why, where that is known. */}
+        {far.sessions.length > 0 || far.note ? (
+          <Box key="group:remote" flexDirection="column" rowGap="sm">
+            <Text dimColor weight="semibold">
+              {far.sessions.length > 0 ? `${REMOTE_TITLE} ${far.sessions.length}` : REMOTE_TITLE}
+            </Text>
+            {far.note ? <Text dimColor>{far.note}</Text> : null}
+            {far.sessions.map(s => remoteRowOf(s, false))}
+          </Box>
+        ) : null}
         {/* Always here, below every session, whatever the list holds. */}
         <Box flexDirection="column" rowGap="sm">
           {/* The title on the left, when it was last brought up to date on the

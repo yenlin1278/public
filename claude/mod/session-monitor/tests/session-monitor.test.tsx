@@ -58,6 +58,47 @@ const resting = { ...done, id: 'S-rest', cwd: 'C:/work/rest', title: 'resting on
 /** A session silent for ten minutes: forgotten. */
 const lost = { ...quiet, id: 'S-lost', title: 'long lost', lastSeen: NOW - 600_000 }
 
+/** What ListAgents answers in a session where Remote Control is off. */
+const REMOTE_OFF = {
+  listing: [
+    'This session is mod work [0f0f0f] — the name other sessions use to message it.',
+    '',
+    'No reachable agents — no other Claude session is running on this machine right now.',
+    '',
+    '[Cloud sessions and other computers are not listed because Remote Control is off in this session. The user can turn it on with the Remote Control switch in the app; then list again.]',
+  ].join('\n'),
+}
+
+/** A ListAgents row of a session elsewhere. */
+function peer(name: string, type: string, status: string, id = `session_${name.replace(/\W+/g, '_')}`) {
+  return { name, ref: id.slice(-6), id, type, status }
+}
+
+/**
+ * What ListAgents answers with Remote Control on: a cloud session and another
+ * computer's, beside rows the pane leaves out: this computer's own Remote
+ * Control session, one of this machine's sessions by its title, and a peer on
+ * this machine.
+ */
+function remoteOn(cloudStatus = 'idle', otherStatus = 'busy') {
+  return {
+    listing: '(the same, as text)',
+    sections: [
+      {
+        kind: 'peers',
+        total: 5,
+        rows: [
+          peer('plan the paper', 'cloud', cloudStatus, 'session_cloud1'),
+          peer('Chat on desktop-a1b2c3', 'Remote Control', otherStatus, 'session_rc1'),
+          peer('Chat on my-pc', 'Remote Control', 'idle'),
+          peer('fix the parser', 'Remote Control', 'idle'),
+          peer('a peer here', 'local', 'idle'),
+        ],
+      },
+    ],
+  }
+}
+
 /** Where the windowless launcher is built, in the mod's data folder. */
 const LAUNCHER = 'C:\\data\\quiet-1.exe'
 
@@ -73,6 +114,7 @@ function engine(
     agy,
     colab,
     windows,
+    listing = REMOTE_OFF,
   }: {
     isPlaced?: boolean
     transcript?: string
@@ -89,8 +131,13 @@ function engine(
      * launcher built already when `built`, agy on the PATH unless `agyOnPath` is false.
      */
     windows?: { csc?: boolean; built?: boolean; agyOnPath?: boolean }
+    /** What the ListAgents tool answers the mod: Remote Control off unless given; `deny` refuses it. */
+    listing?: unknown
   } = {},
 ) {
+  let agentsListing = listing
+  /** How many times the mod called ListAgents. */
+  const listings: number[] = []
   let isBuilt = windows?.built === true
   /** The commands the mod ran, each by its argv. */
   const runs: (readonly string[])[] = []
@@ -132,6 +179,7 @@ function engine(
   })
   const vars: Record<string, string> = {
     USERPROFILE: 'C:/Users/me',
+    COMPUTERNAME: 'MY-PC',
     ...(windows ? { WINDIR: 'C:\\Windows', LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' } : {}),
   }
   on('env.get', (_, e) => ({ value: vars[e.name] }))
@@ -157,9 +205,13 @@ function engine(
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.run', () => ({ text: '' }))
-  on('tool.call', () => ({
-    result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1' },
-  }))
+  on('tool.call', (_, e) => {
+    if (e.tool === 'ListAgents') {
+      listings.push(listings.length)
+      return agentsListing === 'deny' ? { deny: 'not allowed' } : ({ result: agentsListing } as never)
+    }
+    return { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1' } }
+  })
   on('classic.Stop', () => ({}))
   on('classic.StopFailure', () => ({}))
   on('turn.complete', (_, e) => ({ text: e.answer }))
@@ -190,7 +242,11 @@ function engine(
     if (agy === undefined) return { deny: 'not found' }
     return exited(0, agy)
   })
-  return { opens, closes, clock, posts, runs, envs, colabRuns }
+  /** Changes what ListAgents answers from the next call on. */
+  const setListing = (next: unknown) => {
+    agentsListing = next
+  }
+  return { opens, closes, clock, posts, runs, envs, colabRuns, listings, setListing }
 }
 
 /** What `agy usage` prints: what is left of each model group's two windows. */
@@ -1407,4 +1463,245 @@ test('a surface without panes gets the Colab units in its text too', async ($, o
   expect(ran.text).toMatch(
     /- agy Claude：已使用 13% · 週 39% · 週重置 \d\d\/\d\d \d\d:\d\d\n算力\n- Colab：餘額 1234.50 · 執行中 1 台\n/,
   )
+})
+
+// ---------------------------------------------------------------- sessions elsewhere
+
+test('cloud sessions and other computers\' sessions get a section of their own, below this machine\'s', async ($, on) => {
+  const { clock } = engine(on, { listing: remoteOn() })
+  await startQuiet($)
+  await clock.advance(5_000)
+
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: '雲端與其他電腦 2' })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: 'plan the paper' })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: 'Chat on desktop-a1b2c3' })).toBeTruthy()
+    // Where each runs, and its state in words, as the rows elsewhere have no section of their own.
+    expect(await ui.find({ type: 'Text', text: '雲端' })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: 'Remote Control' })).toBeTruthy()
+    expect(await ui.find({ key: 'remote:session_cloud1' })).toBeTruthy()
+    // This computer's own, a session here by its title, and a peer here are not listed again.
+    expect(await ui.find({ type: 'Text', text: /my-pc/ })).toBeFalsy()
+    expect(await ui.find({ type: 'Text', text: /a peer here/ })).toBeFalsy()
+    expect(await ui.find({ key: 'remote:session_fix_the_parser' })).toBeFalsy()
+    expect(await ui.find({ key: 'remote:session_Chat_on_my_pc' })).toBeFalsy()
+    expect(await ui.find({ key: 'remote:session_a_peer_here' })).toBeFalsy()
+    // Below this machine's sessions, above the quota.
+    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    expect(texts.indexOf('雲端與其他電腦 2')).toBeGreaterThan(texts.indexOf('等你回應 1'))
+    expect(texts.indexOf('雲端與其他電腦 2')).toBeLessThan(texts.indexOf('額度'))
+    // Running first, then idle.
+    expect(texts.indexOf('Chat on desktop-a1b2c3')).toBeLessThan(texts.indexOf('plan the paper'))
+    await ui.unmount()
+  }
+})
+
+test('with Remote Control off, the section says what it takes to see them', async ($, on) => {
+  const { clock } = engine(on)
+  await startQuiet($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '雲端與其他電腦' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: '要有一個開著 Remote Control 的 session 才看得到' })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('they are listed every 30 seconds; a session with Remote Control off leaves it to the others for two minutes', async ($, on) => {
+  const { clock, listings, setListing } = engine(on, { listing: remoteOn() })
+  await startQuiet($)
+  // Once as the session starts.
+  await clock.advance(1_000)
+  expect(listings).toHaveLength(1)
+  await clock.advance(28_000)
+  expect(listings).toHaveLength(1)
+  await clock.advance(6_000)
+  expect(listings).toHaveLength(2)
+
+  // Remote Control turned off here: listed once more, then left alone.
+  setListing(REMOTE_OFF)
+  await clock.advance(30_000)
+  expect(listings).toHaveLength(3)
+  await clock.advance(110_000)
+  expect(listings).toHaveLength(3)
+  await clock.advance(10_000)
+  expect(listings).toHaveLength(4)
+})
+
+test('a fresh listing in the store is shown without listing again', async ($, on) => {
+  const { clock, listings } = engine(on, {
+    listing: remoteOn(),
+    records: {
+      // Another session's listing, ten seconds old.
+      'remote:sessions': {
+        sessions: [{ id: 'c1', name: 'cloud one', kind: 'cloud', status: 'idle', since: 0 }],
+        readAt: NOW - 10_000,
+        retryAt: NOW + 20_000,
+      },
+    },
+  })
+  await startQuiet($)
+  await clock.advance(5_000)
+  expect(listings).toHaveLength(0)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'cloud one' })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('a listing nobody has brought up to date for two minutes is not shown', async ($, on) => {
+  const { clock } = engine(on, {
+    records: {
+      'remote:sessions': {
+        sessions: [{ id: 'c1', name: 'cloud one', kind: 'cloud', status: 'idle', since: 0 }],
+        readAt: NOW - 10 * 60_000,
+        retryAt: NOW + 60_000,
+        error: 'off',
+      },
+    },
+  })
+  await startQuiet($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'cloud one' })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: '要有一個開著 Remote Control 的 session 才看得到' })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('a session elsewhere that waits counts in the lead; one that stops running says when it finished', async ($, on) => {
+  const { clock, setListing } = engine(on, { listing: remoteOn('waiting', 'idle') })
+  await startQuiet($)
+  await clock.advance(5_000)
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // The session here that waits, and the cloud one.
+  expect(await ui.find({ type: 'Text', text: '2 個等你回應' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: '等你回應' })).toBeTruthy()
+  await ui.unmount()
+
+  // The other computer's starts running at the next listing (30 seconds on),
+  // runs a while, and stops.
+  setListing(remoteOn('idle', 'busy'))
+  await clock.advance(60_000)
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '已跑 35s' })).toBeTruthy()
+  // The cloud one no longer waits.
+  expect(await ui.find({ type: 'Text', text: /2 個等你回應/ })).toBeFalsy()
+  await ui.unmount()
+  setListing(remoteOn('idle', 'idle'))
+  await clock.advance(32_000)
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: `${clockAt(NOW + 90_000)} 完成` })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('the listing is read from its text lines when it has no rows', async ($, on) => {
+  const { clock } = engine(on, {
+    listing: {
+      listing: [
+        'This session is mod work [0f0f0f] — the name other sessions use to message it.',
+        '',
+        'Peer sessions (3):',
+        '  plan the paper [1a2b3c]  ·  cloud  ·  idle',
+        '  Chat on desktop-a1b2c3 [4d5e6f]  ·  Remote Control  ·  idle',
+        '  Chat on MY-PC [7a8b9c]  ·  Remote Control  ·  idle',
+      ].join('\n'),
+    },
+  })
+  await startQuiet($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '雲端與其他電腦 2' })).toBeTruthy()
+  expect(await ui.find({ key: 'remote:1a2b3c' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /MY-PC/ })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('a listing the session refuses says so, and is left to the other sessions for ten minutes', async ($, on) => {
+  const { clock, listings } = engine(on, { listing: 'deny' })
+  await startQuiet($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'Claude Code 不讓 mod 列出這些 session' })).toBeTruthy()
+  await ui.unmount()
+  await clock.advance(9 * 60_000)
+  expect(listings).toHaveLength(1)
+  await clock.advance(60_000 + 5_000)
+  expect(listings).toHaveLength(2)
+})
+
+test('a surface without panes gets the sessions elsewhere in its text too', async ($, on) => {
+  const { clock } = engine(on, { isPlaced: false, listing: remoteOn() })
+  await $.session.start({ cwd: 'C:/work/mod', surface: 'desktop', isInteractive: true })
+  await clock.advance(5_000)
+  const ran = await $.command.run(RUN)
+  expect(ran.text).toContain(
+    '雲端與其他電腦\n- Chat on desktop-a1b2c3（Remote Control）：執行中\n- plan the paper（雲端）：閒置',
+  )
+})
+
+test('an idle session elsewhere can be hidden, stays hidden through the next listings, and is put back from the hidden page', async ($, on) => {
+  const { clock } = engine(on, { listing: remoteOn('idle', 'busy') })
+  await startQuiet($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  // As here: only one doing nothing at all can be hidden.
+  expect(await ui.find({ key: 'hide:session_cloud1' })).toBeTruthy()
+  expect(await ui.find({ key: 'hide:session_rc1' })).toBeFalsy()
+  await ui.press({ key: 'hide:session_cloud1' })
+  expect(await ui.find({ type: 'Text', text: 'plan the paper' })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: '雲端與其他電腦 1' })).toBeTruthy()
+  expect((await ui.find({ key: 'hidden-list' }))?.text).toBe('已隱藏 (1)')
+
+  // Listed again, still idle: still hidden, not forgotten as a session gone.
+  await clock.advance(65_000)
+  await $.command.run(RUN)
+  expect(await ui.find({ type: 'Text', text: 'plan the paper' })).toBeFalsy()
+  expect((await ui.find({ key: 'hidden-list' }))?.text).toBe('已隱藏 (1)')
+
+  // On the hidden page, faint, with its button to put it back.
+  await ui.press({ key: 'hidden-list' })
+  expect(await ui.find({ type: 'Text', text: '已隱藏 (1)' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: 'plan the paper' })).toBeTruthy()
+  await ui.press({ key: 'unhide:session_cloud1' })
+  expect(await ui.find({ type: 'Text', text: /沒有隱藏的 session/ })).toBeTruthy()
+  await ui.press({ key: 'back' })
+  expect(await ui.find({ type: 'Text', text: 'plan the paper' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: '雲端與其他電腦 2' })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('a hidden session elsewhere comes back once a listing sees its state change', async ($, on) => {
+  const { clock, setListing } = engine(on, { listing: remoteOn('idle', 'busy') })
+  await startQuiet($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'hide:session_cloud1' })
+  expect(await ui.find({ type: 'Text', text: 'plan the paper' })).toBeFalsy()
+
+  setListing(remoteOn('busy', 'busy'))
+  await clock.advance(36_000)
+  await $.command.run(RUN)
+  expect(await ui.find({ type: 'Text', text: 'plan the paper' })).toBeTruthy()
+  expect((await ui.find({ key: 'hidden-list' }))?.text).toBe('已隱藏 (0)')
+  await ui.unmount()
+})
+
+test('a hidden session elsewhere that a listing leaves out is forgotten', async ($, on) => {
+  const { clock, setListing } = engine(on, { listing: remoteOn('idle', 'busy') })
+  await startQuiet($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'hide:session_cloud1' })
+
+  // Gone from the next listing, then back, idle as before: listed, not hidden.
+  const without = remoteOn('idle', 'busy')
+  without.sections[0]!.rows = without.sections[0]!.rows.filter(r => r.id !== 'session_cloud1')
+  setListing(without)
+  await clock.advance(36_000)
+  setListing(remoteOn('idle', 'busy'))
+  await clock.advance(30_000)
+  await $.command.run(RUN)
+  expect(await ui.find({ type: 'Text', text: 'plan the paper' })).toBeTruthy()
+  expect((await ui.find({ key: 'hidden-list' }))?.text).toBe('已隱藏 (0)')
+  await ui.unmount()
 })

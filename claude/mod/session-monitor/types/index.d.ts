@@ -133,6 +133,41 @@ export type Quota = {
   colab?: ColabReading
 }
 
+/**
+ * One cloud session, or one Remote Control session of another computer, as
+ * the ListAgents tool lists it. It runs no copy of this mod here, so all the
+ * pane knows of it is its name, where it runs and its state.
+ */
+export type RemoteSession = {
+  /** The tool's id for it, else its short ref, else its name. */
+  id: string
+  name: string
+  /** `cloud`: Claude Code on the web. `remote`: Remote Control, on another computer. */
+  kind: 'cloud' | 'remote'
+  /** The tool's word for its state: `idle`, or another. */
+  status: string
+  /** When a listing first showed it in this state; 0 when it was in it at the first listing. */
+  since: number
+  /** When a listing first showed it idle after running: a turn ended then. Absent before. */
+  finishedAt?: number
+}
+
+/** The latest listing of those sessions, as the shared store keeps it. */
+export type RemoteReading = {
+  sessions: RemoteSession[]
+  /** When `sessions` were listed; 0 before the first listing that worked. */
+  readAt: number
+  /** When any session may list them again. */
+  retryAt: number
+  /**
+   * Why the last try failed; absent when it worked.
+   * `off`: Remote Control is off in the session that tried.
+   * `denied`: the session refused the mod the tool.
+   * `failed`: the tool failed or answered in a shape this version can't read.
+   */
+  error?: 'off' | 'denied' | 'failed'
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'session-monitor': {
@@ -151,6 +186,8 @@ declare module 'claude-code' {
       discordOn: boolean
       /** The Claude, agy and Colab quota, mirrored from the shared store for the pane's quota sections. */
       quota: Shaped<Quota>
+      /** The cloud and other computers' sessions, mirrored from the shared store for the pane's section of them. */
+      remote: Shaped<RemoteReading>
     }
   }
 }

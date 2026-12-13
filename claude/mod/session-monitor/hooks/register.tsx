@@ -9,6 +9,7 @@ import {
   editLocal,
   readHidden,
   readQuota,
+  readRemote,
   readSeen,
   readSnapshot,
   writeShowHidden,
@@ -17,13 +18,15 @@ import { trackActivity } from './tracking'
 import { PANE, TITLE, drawPane, isPaneFull, summaryText } from './view'
 
 // session-monitor: a pane listing every Claude Code session on this machine
-// that runs this mod, its state, and its background shells and subagents.
+// that runs this mod, its state, and its background shells and subagents; and,
+// while Remote Control is on, the cloud and other computers' sessions.
 //
 //   state.ts      constants, and the session's own values with their readers and writers
 //   heartbeat.ts  the shared store: writing this session's record, reading all
 //   tracking.ts   following background tasks and the person's prompts
 //   limit.ts      noticing a turn the usage limit stopped
 //   quota.ts      the Claude and agy quota the pane's quota section shows
+//   remote.ts     the cloud and other computers' sessions, as ListAgents lists them
 //   notify.ts     telling Discord when this session wants the person
 //   view.tsx      drawing the pane
 //   util.ts       small helpers
@@ -81,6 +84,7 @@ export const register: Register = (on, options) => {
       await readHidden($),
       await readSeen($),
       await readQuota($),
+      await readRemote($),
     )
 
     return { text: `${text}\n(這個介面無法顯示面板)`, isTextDisplayOnly: true as const }
