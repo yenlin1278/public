@@ -63,6 +63,16 @@ Claude Code 的 mod：用一個面板列出這台電腦上所有正在進行的 
 }
 ```
 
+好幾台電腦發到同一個 webhook 時，可以用「Discord 通知的電腦標籤」選項（`discordLabel`）替每台電腦取個名字。設了之後，每則通知的開頭表情符號後面會加上 `[標籤]`，例如「✅ [電腦B] Claude 任務完成：…」，發送者名稱也會變成「Claude Code (電腦B)」。標籤最多 40 個字，空白就不標。Discord 不接受含有「discord」或「clyde」的發送者名稱，所以標籤裡有這兩個字的話，只標在訊息裡，發送者名稱不變。在每台電腦的 `~/.claude/settings.json` 各自設定：
+
+```json
+{
+  "pluginConfigs": {
+    "session-monitor": { "options": { "discordLabel": "電腦B" } }
+  }
+}
+```
+
 session 開始之前發生的事不會補發；已經開著的 session 要重新載入 mod（`/reload-plugins` 或重開）才會開始發通知。
 
 ## 運作方式

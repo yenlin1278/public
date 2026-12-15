@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 
 import { beat, beatNow, markEnded, tick } from './heartbeat'
 import { trackLimit } from './limit'
-import { resetNotices, setNotify } from './notify'
+import { resetNotices, setLabel, setNotify } from './notify'
 import { trackQuota } from './quota'
 import {
   TICK_MS,
@@ -38,6 +38,7 @@ let timer: { cancel: () => void } | undefined
 
 export const register: Register = (on, options) => {
   setNotify(options?.discordNotify !== false)
+  setLabel(typeof options?.discordLabel === 'string' ? options.discordLabel : '')
 
   on('session.start', async ($, e, next) => {
     // A new conversation tells Discord nothing from before it.
