@@ -1,6 +1,6 @@
 {
   "name": "session-monitor",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "A pane listing every live Claude Code session on this machine, its state, and its background shells and subagents, plus the cloud and other computers' sessions while Remote Control is on",
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -9,6 +9,12 @@
       "title": "Discord 通知",
       "description": "一輪做完、等你回應、用量額度用完時，送訊息到 ~/.claude/discord_webhook.url 裡的 Discord webhook。檔案不存在就不送。",
       "default": true
+    },
+    "discordLabel": {
+      "type": "string",
+      "title": "Discord 通知的電腦標籤",
+      "description": "標在每則 Discord 通知前面的電腦名稱，例如「電腦B」，好分辨是哪台電腦發的。空白就不標。",
+      "default": ""
     }
   }
 }

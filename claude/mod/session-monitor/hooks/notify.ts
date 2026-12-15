@@ -26,6 +26,23 @@ export function isNotifyAllowed(): boolean {
   return isOn
 }
 
+/** The computer's name on each message, from the `discordLabel` option; '' for none. */
+let label = ''
+export function setLabel(text: string): void {
+  label = clip(text, 40)
+}
+
+/**
+ * A message as Discord gets it: the computer's label after the leading emoji,
+ * and as the sender's name. Discord refuses a sender name that holds
+ * "discord" or "clyde", so such a label stays in the text alone.
+ */
+export function labeled(content: string): { content: string; username?: string } {
+  if (!label) return { content }
+  const text = /^\S+ /u.test(content) ? content.replace(/^(\S+) /u, `$1 [${label}] `) : `[${label}] ${content}`
+  return /discord|clyde/i.test(label) ? { content: text } : { content: text, username: `Claude Code (${label})` }
+}
+
 /**
  * Whether the person has Discord told, as any session's pane last set it: on
  * unless turned off. Each session tells only its own news, so one switch,
@@ -131,7 +148,7 @@ export async function sendNotice($: Engine, content: string): Promise<void> {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       // No @everyone or @someone from a session's title.
-      body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
+      body: JSON.stringify({ ...labeled(content), allowed_mentions: { parse: [] } }),
       timeoutMs: 10_000,
     })
   } catch {

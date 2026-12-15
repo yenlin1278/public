@@ -148,7 +148,7 @@ function engine(
   const opens: unknown[] = []
   const closes: unknown[] = []
   /** What was posted to Discord. */
-  const posts: { url: string; content: string; allowed_mentions: unknown }[] = []
+  const posts: { url: string; content: string; username?: string; allowed_mentions: unknown }[] = []
   mock.store(on, {
     'session:S-other': other,
     'session:S-old': old,
@@ -185,7 +185,12 @@ function engine(
   on('env.get', (_, e) => ({ value: vars[e.name] }))
   on('http.fetch', (_, e) => {
     const body = JSON.parse(String(e.init?.body ?? '{}'))
-    posts.push({ url: e.url, content: body.content, allowed_mentions: body.allowed_mentions })
+    posts.push({
+      url: e.url,
+      content: body.content,
+      ...(body.username === undefined ? {} : { username: body.username }),
+      allowed_mentions: body.allowed_mentions,
+    })
     return { value: { status: 204, ok: true, headers: {}, text: '' } }
   })
   on('prompt.submit', (_, e) => ({ text: e.text }))
@@ -915,6 +920,43 @@ test('with the option off, Discord hears nothing', { options: { discordNotify: f
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ key: 'discord' })).toBeFalsy()
   await ui.unmount()
+})
+
+test('with no label, a message names no computer', async ($, on) => {
+  const { clock, posts } = engine(on, { webhook: HOOK_URL })
+  await startWithShell($)
+  await startRun($, clock)
+  await noticeTurn($, clock, RUN_DONE)
+  await told($)
+  expect(posts).toHaveLength(1)
+  expect(posts[0]?.content.startsWith('✅ Claude')).toBe(true)
+  expect(posts[0]?.username).toBeUndefined()
+})
+
+test('a label names the computer in each message and as its sender', { options: { discordLabel: '電腦B' } }, async ($, on) => {
+  const { clock, posts } = engine(on, { webhook: HOOK_URL })
+  await startWithShell($)
+  await startRun($, clock)
+  await noticeTurn($, clock, RUN_DONE)
+  await told($)
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await told($)
+  expect(posts.map(p => p.content)).toEqual([
+    '✅ [電腦B] Claude 任務完成：run the ten phases',
+    '⏸️ [電腦B] Claude 正在等你回應：run the ten phases（等你核准權限）',
+  ])
+  expect(posts.map(p => p.username)).toEqual(['Claude Code (電腦B)', 'Claude Code (電腦B)'])
+  expect(posts[0]?.allowed_mentions).toEqual({ parse: [] })
+})
+
+test('a label Discord refuses as a sender name stays in the text alone', { options: { discordLabel: 'my discord box' } }, async ($, on) => {
+  const { clock, posts } = engine(on, { webhook: HOOK_URL })
+  await startWithShell($)
+  await startRun($, clock)
+  await noticeTurn($, clock, RUN_DONE)
+  await told($)
+  expect(posts[0]?.content.startsWith('✅ [my discord box] Claude')).toBe(true)
+  expect(posts[0]?.username).toBeUndefined()
 })
 
 test("the pane's Discord switch turns telling off and on", async ($, on) => {
