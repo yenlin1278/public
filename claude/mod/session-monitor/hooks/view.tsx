@@ -817,14 +817,20 @@ export function drawPane(on: On): void {
               dimColor
               onPress={() => writeShowHidden($, true)}
             />
-            {/* One switch for every session; with the mod's option off there is none. */}
+            {/* One switch for every session; with the mod's option off there is none.
+                A green dot on, a red one off; the label still names it in words. */}
             {isNotifyAllowed() ? (
               <Button
                 key="discord"
                 label={isDiscordOn ? 'Discord 通知：開' : 'Discord 通知：關'}
                 dimColor
                 onPress={() => setDiscordOn($, !isDiscordOn)}
-              />
+              >
+                <Text color={isDiscordOn ? 'success' : 'error'}>
+                  ●
+                </Text>{' '}
+                Discord 通知
+              </Button>
             ) : null}
           </Box>
         </Box>

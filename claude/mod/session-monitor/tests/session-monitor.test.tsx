@@ -959,16 +959,27 @@ test('a label Discord refuses as a sender name stays in the text alone', { optio
   expect(posts[0]?.username).toBeUndefined()
 })
 
+/** The color of the dot the pane's Discord switch leads with. */
+function discordDot(button: { children: unknown[] } | undefined): unknown {
+  const dot = button?.children[0] as { type?: string; props?: { color?: unknown } } | undefined
+  return dot?.type === 'Text' ? dot.props?.color : undefined
+}
+
 test("the pane's Discord switch turns telling off and on", async ($, on) => {
   const { clock, posts } = engine(on, { webhook: HOOK_URL })
   await startWithShell($)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const label = async () => (await ui.find({ key: 'discord' }))?.text
+  // A green dot on, a red one off; the label still says which in words.
+  const label = async () => (await ui.find({ key: 'discord' }))?.props.label
+  const dot = async () => discordDot(await ui.find({ key: 'discord' }))
+  expect((await ui.find({ key: 'discord' }))?.text).toBe('● Discord 通知')
   expect(await label()).toBe('Discord 通知：開')
+  expect(await dot()).toBe('success')
 
   // Off: a finished run is not told.
   await ui.press({ key: 'discord' })
   expect(await label()).toBe('Discord 通知：關')
+  expect(await dot()).toBe('error')
   await startRun($, clock)
   await noticeTurn($, clock, RUN_DONE)
   await told($)
@@ -977,6 +988,7 @@ test("the pane's Discord switch turns telling off and on", async ($, on) => {
   // On again: what ended while it was off is not told late; the next finish is.
   await ui.press({ key: 'discord' })
   expect(await label()).toBe('Discord 通知：開')
+  expect(await dot()).toBe('success')
   await told($)
   expect(posts).toHaveLength(0)
   await clock.advance(1_000)
@@ -997,7 +1009,8 @@ test('a Discord switch another session turned off holds here too', async ($, on)
   await told($)
   expect(posts).toHaveLength(0)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ key: 'discord' }))?.text).toBe('Discord 通知：關')
+  expect((await ui.find({ key: 'discord' }))?.props.label).toBe('Discord 通知：關')
+  expect(discordDot(await ui.find({ key: 'discord' }))).toBe('error')
   await ui.unmount()
 })
 

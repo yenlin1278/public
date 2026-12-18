@@ -51,7 +51,7 @@ Claude Code 的 mod：用一個面板列出這台電腦上所有正在進行的 
 
 每次要發通知時才讀這個檔案，所以換網址不用重開 session；沒有這個檔案就不發。網址不會寫進 mod 的程式碼。只有 `https://discord.com/api/webhooks/…`（或 `discordapp.com`）的網址會發，檔案裡是別的網址就不發。訊息不會 @ 任何人，就算 session 名稱裡有 `@everyone` 也一樣。
 
-面板上方的「Discord 通知：開」按鈕可以隨時暫停通知：按了變成「Discord 通知：關」，再按一次恢復。這個開關所有 session 共用，在哪個面板按都一樣；關掉期間發生的事，重新打開後不會補發。
+面板上方的「● Discord 通知」按鈕可以隨時暫停通知：綠點是開，按了變成紅點（關），再按一次恢復。這個開關所有 session 共用，在哪個面板按都一樣；關掉期間發生的事，重新打開後不會補發。
 
 要完全關掉通知、連按鈕也不顯示，把 mod 的「Discord 通知」選項（`discordNotify`）設成關：終端機版在 `/config` 的 plugin 選項裡，或在 `~/.claude/settings.json` 加上：
 
