@@ -24,15 +24,26 @@ import { clip, field, num, str } from './util'
 // a while, so one that has it on gets to it.
 
 /** How the pane groups a state the tool names. */
-export type RemotePhase = 'waiting' | 'busy' | 'idle' | 'other'
+export type RemotePhase = 'waiting' | 'busy' | 'idle' | 'offline' | 'other'
 
 /** The state a ListAgents status means, as far as its word says. */
 export function remotePhase(status: string): RemotePhase {
   const s = status.toLowerCase()
+  if (/offline|disconnect/.test(s)) return 'offline'
   if (/wait|input|approv|permission|action|question|blocked/.test(s)) return 'waiting'
   if (/busy|work|run|active|progress|think|stream/.test(s)) return 'busy'
   if (/idle|ready/.test(s)) return 'idle'
   return 'other'
+}
+
+/**
+ * Whether a session elsewhere is at something that wants the person's eye: it
+ * runs, or waits for them. Any other, offline included, can be hidden, and a
+ * hidden one comes back once it is active again.
+ */
+export function isRemoteActive(status: string): boolean {
+  const phase = remotePhase(status)
+  return phase === 'waiting' || phase === 'busy'
 }
 
 /** One row a ListAgents result lists off this machine, before the store's times are added. */
@@ -207,7 +218,7 @@ async function hostOf($: Engine): Promise<string> {
  * The sessions the pane lists: none from a listing gone stale, and none that
  * goes by the name of a session the store already holds, as one of this
  * machine's own with Remote Control on does. Those waiting first, then those
- * running, then idle, each by name.
+ * running, then idle, then offline, each by name.
  */
 export function shownRemote(
   reading: RemoteReading,
@@ -216,7 +227,7 @@ export function shownRemote(
 ): RemoteSession[] {
   if (reading.readAt === 0 || now - reading.readAt > REMOTE_STALE_MS) return []
   const local = new Set(localTitles.map(t => t.trim().toLowerCase()).filter(Boolean))
-  const order: readonly RemotePhase[] = ['waiting', 'busy', 'idle', 'other']
+  const order: readonly RemotePhase[] = ['waiting', 'busy', 'idle', 'offline', 'other']
   return reading.sessions
     .filter(s => !local.has(s.name.trim().toLowerCase()))
     .sort(

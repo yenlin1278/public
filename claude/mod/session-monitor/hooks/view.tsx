@@ -12,7 +12,7 @@ import type {
 } from '../types'
 import { beat, editHidden, markRead } from './heartbeat'
 import { isNotifyAllowed, setDiscordOn } from './notify'
-import { remoteNote, remotePhase, shownRemote } from './remote'
+import { isRemoteActive, remoteNote, remotePhase, shownRemote } from './remote'
 import {
   ONLINE_MS,
   readCountdown,
@@ -214,6 +214,7 @@ const REMOTE_KIND: Record<RemoteSession['kind'], string> = { cloud: '雲端', re
 /** How such a session is drawn: as a session here in that state, else its own word, gray. */
 function remoteLook(s: RemoteSession): Look {
   const phase = remotePhase(s.status)
+  if (phase === 'offline') return { dot: '●', word: '離線', color: 'inactive' }
   if (phase !== 'other') return PHASE[phase]
   return { dot: '●', word: s.status || '不明', color: 'inactive' }
 }
@@ -612,15 +613,16 @@ export function drawPane(on: On): void {
 
     /**
      * One session elsewhere: its name, then where it runs, and at the right
-     * its state and that state's one fact. As a session here, it can be hidden
-     * only while idle, and is put back from the hidden page; it has nothing to
-     * mark read, as no listing says what it answered.
+     * its state and that state's one fact. It can be hidden unless it runs or
+     * waits for the person, so an offline one can, and is put back from the
+     * hidden page; it has nothing to mark read, as no listing says what it
+     * answered.
      */
     const remoteRowOf = (s: RemoteSession, isHiddenPage: boolean) => {
       const base = remoteLook(s)
       const look: Look = isHiddenPage ? { dot: '○', word: base.word, isFaint: true } : base
       const fact = remoteFactOf(s, snap.now)
-      const isIdle = remotePhase(s.status) === 'idle'
+      const canHide = !isRemoteActive(s.status)
       return (
         <Box key={`remote:${s.id}`} flexDirection="column">
           <Box flexDirection="row" justifyContent="space-between" columnGap={1}>
@@ -643,7 +645,7 @@ export function drawPane(on: On): void {
                   onPress={() => editHidden($, list => list.filter(id => id !== s.id))}
                 />
               ) : null}
-              {!isHiddenPage && isIdle ? (
+              {!isHiddenPage && canHide ? (
                 <Button
                   key={`hide:${s.id}`}
                   label="隱藏"
