@@ -1741,6 +1741,36 @@ test('a hidden session elsewhere comes back once a listing sees its state change
   await ui.unmount()
 })
 
+test('an offline session elsewhere can be hidden, and stays hidden until it runs again', async ($, on) => {
+  const { clock, setListing } = engine(on, { listing: remoteOn('busy', 'offline') })
+  await startQuiet($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const name = 'Chat on desktop-a1b2c3'
+  expect(await ui.find({ type: 'Text', text: '離線' })).toBeTruthy()
+  await ui.press({ key: 'hide:session_rc1' })
+  expect(await ui.find({ type: 'Text', text: name })).toBeFalsy()
+  expect((await ui.find({ key: 'hidden-list' }))?.text).toBe('已隱藏 (1)')
+
+  // Its computer comes back, then goes again: nothing it did, so still hidden.
+  for (const status of ['idle', 'offline']) {
+    setListing(remoteOn('busy', status))
+    await clock.advance(36_000)
+    await $.command.run(RUN)
+    expect(await ui.find({ type: 'Text', text: name })).toBeFalsy()
+    expect((await ui.find({ key: 'hidden-list' }))?.text).toBe('已隱藏 (1)')
+  }
+
+  // It runs: back on the list, with no button to hide it.
+  setListing(remoteOn('busy', 'busy'))
+  await clock.advance(36_000)
+  await $.command.run(RUN)
+  expect(await ui.find({ type: 'Text', text: name })).toBeTruthy()
+  expect((await ui.find({ key: 'hidden-list' }))?.text).toBe('已隱藏 (0)')
+  expect(await ui.find({ key: 'hide:session_rc1' })).toBeFalsy()
+  await ui.unmount()
+})
+
 test('a hidden session elsewhere that a listing leaves out is forgotten', async ($, on) => {
   const { clock, setListing } = engine(on, { listing: remoteOn('idle', 'busy') })
   await startQuiet($)

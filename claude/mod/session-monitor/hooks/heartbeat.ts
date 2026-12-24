@@ -24,7 +24,7 @@ import {
 } from './state'
 import { isDiscordOn, noticesOf, sendNotice } from './notify'
 import { syncQuota } from './quota'
-import { remoteReadingOf, syncRemote } from './remote'
+import { isRemoteActive, remoteReadingOf, syncRemote } from './remote'
 import { sessionTitle } from './title'
 import { clip, field, isArtifactWatch, num, str } from './util'
 
@@ -260,8 +260,9 @@ async function sharedHidden($: Engine): Promise<Marks> {
  *
  * A session elsewhere counts as there while the last listing of them holds
  * it, fresh or not: one only a newer listing leaves out is gone, so a hidden
- * one stays hidden while nothing lists them. It woke up once a listing saw its
- * state change since it was hidden: it was idle then, so it did something.
+ * one stays hidden while nothing lists them. It woke up once a listing saw it
+ * start to run or wait since it was hidden, or finish; its computer going
+ * offline or coming back is no work of its own, and leaves it hidden.
  */
 function syncMarks($: Engine, sessions: readonly SessionRecord[]): Promise<void> {
   return queued(async () => {
@@ -284,7 +285,9 @@ function syncMarks($: Engine, sessions: readonly SessionRecord[]): Promise<void>
         .filter(([id, at]) => {
           const rec = byId.get(id)
           if (rec) return Math.max(rec.turnStartedAt, rec.lastPromptAt) > at
-          return (far.get(id)?.since ?? 0) > at
+          const there = far.get(id)
+          if (!there) return false
+          return (isRemoteActive(there.status) && there.since > at) || (there.finishedAt ?? 0) > at
         })
         .map(([id]) => id),
     )
