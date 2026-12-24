@@ -15,8 +15,8 @@
 | frontend-design | Anthropic | 做 UI 時的視覺設計指引，涵蓋美術方向、字體與配色，避免千篇一律的模板感 |
 | ui-ux-pro-max-skill | nextlevelbuilder | 依產品類型從內建資料庫挑選風格、配色、字體與版面，產生整套設計系統，並附上該避免的做法和交付前檢查清單 |
 
-## 程式碼理解
+## 知識整理
 
 | Skill | 作者 | 功能 |
 | --- | --- | --- |
-| graphify | Graphify-Labs | 把整個專案（程式碼、文件、PDF 等）轉成可查詢的知識圖譜，用來追蹤相依關係、理解架構 |
+| graphify | Graphify-Labs | 把程式碼、文件、PDF、圖片、影片等資料轉成可查詢的知識圖譜，用來追蹤彼此的關聯、掌握整體架構 |
