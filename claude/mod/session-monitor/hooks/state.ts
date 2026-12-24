@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import type { BgTask, LocalInfo, Quota, RemoteReading, Snapshot } from '../types'
+import type { BgTask, LocalInfo, Quota, RemoteReading, SkillSection, Snapshot } from '../types'
 
 type Engine = EngineInterface
 
@@ -54,8 +54,22 @@ export const REMOTE_RETRY_MS = 15_000
 export const REMOTE_OFF_BACKOFF_MS = 2 * 60_000
 /** How long a session whose listing was refused leaves it to the others. */
 export const REMOTE_DENIED_BACKOFF_MS = 10 * 60_000
+/**
+ * How long a session the listings leave out is remembered, and stays hidden if
+ * it was: a single listing can come back without some, or without any.
+ */
+export const REMOTE_GONE_MS = 24 * 60 * 60_000
 /** A listing older than this is not shown: no session has listed them since. */
 export const REMOTE_STALE_MS = 2 * 60_000
+
+/** The person's list of skills, as the session that last read it wrote it. */
+export const SKILLS_KEY = 'skills:names'
+/** How often it is read, by whichever session gets to it first. */
+export const SKILLS_EVERY_MS = 15 * 60_000
+/** How long a session's claim on a read holds before another may try. */
+export const SKILLS_CLAIM_MS = 30_000
+/** How soon a read that failed is tried again, by any session. */
+export const SKILLS_RETRY_MS = 2 * 60_000
 
 /** How often each session writes its record. */
 export const BEAT_MS = 5_000
@@ -115,6 +129,13 @@ const remote = atom(
   { plugin: 'session-monitor', key: 'remote' } as const,
   { sessions: [], readAt: 0, retryAt: 0 },
   { shape: 'remote-1' },
+)
+
+/** The person's listed skills that this session has: what the pane's Skill section draws. */
+const skillSection = atom(
+  { plugin: 'session-monitor', key: 'skillSection' } as const,
+  { state: 'unread', names: [] },
+  { shape: 'skill-section-2' },
 )
 
 // A read made while the pane draws subscribes the drawing: a later write draws it again.
@@ -197,4 +218,12 @@ export async function readRemote($: Engine): Promise<RemoteReading> {
 
 export async function writeRemote($: Engine, value: RemoteReading): Promise<void> {
   await update($, remote, () => value)
+}
+
+export async function readSkills($: Engine): Promise<SkillSection> {
+  return read($, skillSection)
+}
+
+export async function writeSkills($: Engine, value: SkillSection): Promise<void> {
+  await update($, skillSection, () => value)
 }

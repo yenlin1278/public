@@ -1,10 +1,11 @@
 import type { EngineInterface as Engine } from 'claude-code'
 
-import type { RemoteReading, RemoteSession } from '../types'
+import type { MissingSession, RemoteReading, RemoteSession } from '../types'
 import {
   REMOTE_CLAIM_MS,
   REMOTE_DENIED_BACKOFF_MS,
   REMOTE_EVERY_MS,
+  REMOTE_GONE_MS,
   REMOTE_KEY,
   REMOTE_OFF_BACKOFF_MS,
   REMOTE_RETRY_MS,
@@ -118,12 +119,13 @@ function lineRow(line: string): Listed[] {
 /**
  * The listed sessions with the times the store keeps: since when each is in
  * its state, and when one was last seen to go from running to idle. The
- * reading before counts only while it is fresh; a session it did not hold, or
- * one listed after a long gap, starts with no times.
+ * reading before counts only while it is fresh, with those it was missing; a
+ * session it did not hold, or one listed after a long gap, starts with no times.
  */
 export function carried(prev: RemoteReading, listed: readonly Listed[], done: number): RemoteSession[] {
   const isFresh = prev.readAt > 0 && done - prev.readAt <= REMOTE_STALE_MS
-  const before = new Map(isFresh ? prev.sessions.map(s => [s.id, s]) : [])
+  const known: RemoteSession[] = isFresh ? [...(prev.missing ?? []), ...prev.sessions] : []
+  const before = new Map(known.map(s => [s.id, s]))
   return listed.map((s): RemoteSession => {
     const p = before.get(s.id)
     if (!p) return { ...s, since: 0 }
@@ -133,6 +135,14 @@ export function carried(prev: RemoteReading, listed: readonly Listed[], done: nu
     const finishedAt = was === 'busy' && phase === 'idle' ? done : p.finishedAt
     return { ...s, since, ...(finishedAt ? { finishedAt } : {}) }
   })
+}
+
+/** The sessions known before that a listing leaves out, less those left out for a day. */
+function missingAfter(prev: RemoteReading, listed: readonly Listed[], done: number): MissingSession[] {
+  const here = new Set(listed.map(s => s.id))
+  return [...(prev.missing ?? []), ...prev.sessions.map(s => ({ ...s, missingSince: done }))].filter(
+    s => !here.has(s.id) && done - s.missingSince < REMOTE_GONE_MS,
+  )
 }
 
 /** Whether this process is listing them now. */
@@ -206,7 +216,13 @@ function readingAfter(prev: RemoteReading, ran: unknown, host: string, done: num
   const listed = remoteListingOf(field(ran, 'result'), host)
   if (!listed) return failed('failed')
   if (listed.isOff) return failed('off')
-  return { sessions: carried(prev, listed.sessions, done), readAt: done, retryAt: done + REMOTE_EVERY_MS }
+  const missing = missingAfter(prev, listed.sessions, done)
+  return {
+    sessions: carried(prev, listed.sessions, done),
+    ...(missing.length > 0 ? { missing } : {}),
+    readAt: done,
+    retryAt: done + REMOTE_EVERY_MS,
+  }
 }
 
 /** This computer's name, as a Remote Control session's default name says it; empty when unknown. */
@@ -262,8 +278,13 @@ export function remoteReadingOf(value: unknown): RemoteReading | undefined {
   const sessions = field(value, 'sessions')
   if (!Array.isArray(sessions)) return undefined
   const error = str(field(value, 'error'))
+  const left = field(value, 'missing')
+  const missing = (Array.isArray(left) ? left : []).flatMap(m =>
+    sessionOf(m).map(s => ({ ...s, missingSince: num(field(m, 'missingSince')) })),
+  )
   return {
     sessions: sessions.flatMap(sessionOf),
+    ...(missing.length > 0 ? { missing } : {}),
     readAt: num(field(value, 'readAt')),
     retryAt: num(field(value, 'retryAt')),
     ...(error === 'off' || error === 'denied' || error === 'failed' ? { error } : {}),

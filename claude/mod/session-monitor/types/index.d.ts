@@ -152,9 +152,17 @@ export type RemoteSession = {
   finishedAt?: number
 }
 
+/** Such a session as it was last listed, and when a listing first left it out. */
+export type MissingSession = RemoteSession & { missingSince: number }
+
 /** The latest listing of those sessions, as the shared store keeps it. */
 export type RemoteReading = {
   sessions: RemoteSession[]
+  /**
+   * Those listed before that the latest listings leave out, and since when: a
+   * listing can miss some for once. Not shown, and dropped after a day.
+   */
+  missing?: MissingSession[]
   /** When `sessions` were listed; 0 before the first listing that worked. */
   readAt: number
   /** When any session may list them again. */
@@ -166,6 +174,27 @@ export type RemoteReading = {
    * `failed`: the tool failed or answered in a shape this version can't read.
    */
   error?: 'off' | 'denied' | 'failed'
+}
+
+/** The person's list of skills, as the session that last read it wrote it to the shared store. */
+export type SkillList = {
+  /** The address it was read from. */
+  from: string
+  /** The names of the skills it lists, in its order. */
+  skills: string[]
+  /** When it was read; 0 before the first read that worked. */
+  readAt: number
+  /** When any session may read it again. */
+  retryAt: number
+  /** The last try failed; absent when it worked. */
+  error?: 'failed'
+}
+
+/** What the pane's Skill section draws: the list's skills that this session has. */
+export type SkillSection = {
+  /** `unread`: not yet, or no list set. `failed`: it could not be read, ever. */
+  state: 'unread' | 'failed' | 'read'
+  names: string[]
 }
 
 declare module 'claude-code' {
@@ -188,6 +217,8 @@ declare module 'claude-code' {
       quota: Shaped<Quota>
       /** The cloud and other computers' sessions, mirrored from the shared store for the pane's section of them. */
       remote: Shaped<RemoteReading>
+      /** The person's listed skills that this session has, for the pane's Skill section. */
+      skillSection: Shaped<SkillSection>
     }
   }
 }

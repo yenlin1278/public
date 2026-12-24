@@ -4,6 +4,9 @@ import type { On, SessionRateLimit } from 'claude-code'
 
 const NOW = 1_800_000_000_000
 
+/** For a test that advances the clock through many minutes, beat by beat: more time than the usual 5 s. */
+const SIMULATES_LONG = { timeoutMs: 20_000 } as const
+
 const PANE = {
   plugin: 'session-monitor',
   component: 'Pane',
@@ -115,6 +118,8 @@ function engine(
     colab,
     windows,
     listing = REMOTE_OFF,
+    skillList,
+    installed = [],
   }: {
     isPlaced?: boolean
     transcript?: string
@@ -133,6 +138,10 @@ function engine(
     windows?: { csc?: boolean; built?: boolean; agyOnPath?: boolean }
     /** What the ListAgents tool answers the mod: Remote Control off unless given; `deny` refuses it. */
     listing?: unknown
+    /** The person's list of skills on the web; not there when left out. */
+    skillList?: string
+    /** The skills the engine says this session has, each `source|name` or `source|name|plugin`. */
+    installed?: string[]
   } = {},
 ) {
   let agentsListing = listing
@@ -183,7 +192,19 @@ function engine(
     ...(windows ? { WINDIR: 'C:\\Windows', LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' } : {}),
   }
   on('env.get', (_, e) => ({ value: vars[e.name] }))
+  /** The addresses a list of skills was read from. */
+  const listReads: string[] = []
+  let skillsText = skillList
+  /** Changes the list on the web; `undefined` takes it away. */
+  const setSkillList = (next: string | undefined) => {
+    skillsText = next
+  }
   on('http.fetch', (_, e) => {
+    if (e.url.endsWith('.md')) {
+      listReads.push(e.url)
+      const isThere = skillsText !== undefined
+      return { value: { status: isThere ? 200 : 404, ok: isThere, headers: {}, text: skillsText ?? '' } }
+    }
     const body = JSON.parse(String(e.init?.body ?? '{}'))
     posts.push({
       url: e.url,
@@ -220,7 +241,15 @@ function engine(
   on('classic.Stop', () => ({}))
   on('classic.StopFailure', () => ({}))
   on('turn.complete', (_, e) => ({ text: e.answer }))
-  on('session.usage', () => ({ value: { startedAt: NOW, context: { window: 200_000 }, rateLimits } }))
+  on('session.usage', (_, e) => {
+    const skillFrontmatter = installed.map(s => {
+      const [source, name, pluginName] = s.split('|')
+      return { source, name, tokens: 10, ...(pluginName ? { pluginName } : {}) }
+    })
+    // The engine breaks the context down only when asked to.
+    const context = { window: 200_000, ...(e.breakdown ? { breakdown: { skills: { skillFrontmatter } } } : {}) }
+    return { value: { startedAt: NOW, context, rateLimits } } as never
+  })
   on('session.measure', (_, e) => ({ changed: e.changed }))
   const exited = (exitCode: number, stdout = '', stderr = '') => ({
     value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
@@ -251,7 +280,7 @@ function engine(
   const setListing = (next: unknown) => {
     agentsListing = next
   }
-  return { opens, closes, clock, posts, runs, envs, colabRuns, listings, setListing }
+  return { opens, closes, clock, posts, runs, envs, colabRuns, listings, setListing, listReads, setSkillList }
 }
 
 /** What `agy usage` prints: what is left of each model group's two windows. */
@@ -1136,7 +1165,7 @@ test('with no reset ahead in any row, there is no reset column', async ($, on) =
   await ui.unmount()
 })
 
-test('agy is read every 15 minutes, and not while a reading in the store is fresh', async ($, on) => {
+test('agy is read every 15 minutes, and not while a reading in the store is fresh', SIMULATES_LONG, async ($, on) => {
   const { clock, runs } = engine(on, {
     agy: AGY_OUT,
     records: {
@@ -1394,7 +1423,7 @@ test('the Colab row is one line at any width, as an agent row\'s first', async (
   }
 })
 
-test('with no colab on the machine there is no Colab section, and it is asked again only hourly', async ($, on) => {
+test('with no colab on the machine there is no Colab section, and it is asked again only hourly', SIMULATES_LONG, async ($, on) => {
   const { clock, colabRuns } = engine(on, { rateLimits: CLAUDE_LIMITS, agy: AGY_OUT })
   await startWithShell($)
   await clock.advance(5_000)
@@ -1430,7 +1459,7 @@ test('a stale Colab sign-in is said as such, and colab is asked again at the nex
   expect(colabRuns).toHaveLength(2)
 })
 
-test('Colab is read with agy, on one schedule, so the quota has one update time', async ($, on) => {
+test('Colab is read with agy, on one schedule, so the quota has one update time', SIMULATES_LONG, async ($, on) => {
   const { clock, runs, colabRuns } = engine(on, {
     agy: AGY_OUT,
     colab: { stdout: COLAB_OUT },
@@ -1518,6 +1547,145 @@ test('a surface without panes gets the Colab units in its text too', async ($, o
   expect(ran.text).toMatch(
     /- agy Claude：已使用 13% · 週 39% · 週重置 \d\d\/\d\d \d\d:\d\d\n算力\n- Colab：餘額 1234.50 · 執行中 1 台\n/,
   )
+})
+
+// ---------------------------------------------------------------- the person's list of skills
+
+const SKILL_LIST = [
+  '# Skill list',
+  '',
+  '| Not | a skill |',
+  '',
+  '## 前端與設計',
+  '',
+  '| Skill | 作者 | 功能 |',
+  '| --- | --- | --- |',
+  '| frontend-design | Anthropic | 視覺設計指引 |',
+  '| [ui-ux-pro-max-skill](https://example.com/x) | nextlevelbuilder | 設計系統 |',
+  '| diagram-design | cathrynlavery | 畫圖 |',
+  '',
+  '## 文件',
+  '',
+  '| Skill | 作者 | 功能 |',
+  '| :-- | :-- | :-- |',
+  '| dataviz | Anthropic | 圖表 |',
+  '| docx | Anthropic | Word |',
+  '',
+  '## 開發流程',
+  '',
+  '| Skill | 作者 | 功能 |',
+  '| --- | --- | --- |',
+  '| superpowers | obra | 合集 |',
+  '',
+].join('\r\n')
+
+/** What this session has: two listed, one not on the list, and two that ship with Claude. */
+const INSTALLED = [
+  'userSettings|frontend-design',
+  'userSettings|ui-ux-pro-max',
+  'userSettings|paper-digest',
+  'built-in|dataviz',
+  'syncedSkills|docx',
+]
+
+test('below the compute units, the listed skills that are installed, less those that ship with Claude', async ($, on) => {
+  const { clock, listReads } = engine(on, { skillList: SKILL_LIST, installed: INSTALLED, colab: { stdout: COLAB_OUT }, agy: AGY_OUT })
+  await startQuiet($)
+  await clock.advance(5_000)
+  // The page on GitHub is read as the file it shows.
+  expect(listReads).toEqual(['https://raw.githubusercontent.com/yenlin1278/public/main/skill_list.md'])
+
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    const from = texts.indexOf('Skill')
+    expect(from).toBeGreaterThan(texts.indexOf('算力'))
+    // Nested texts are found apart too; the rows are those that name something.
+    expect(texts.slice(from).filter(t => t !== '●')).toEqual([
+      'Skill',
+      '已裝 2',
+      '● frontend-design',
+      '● ui-ux-pro-max-skill',
+    ])
+    await ui.unmount()
+  }
+})
+
+test('a listed collection counts as installed when its plugin is', async ($, on) => {
+  const { clock } = engine(on, { skillList: SKILL_LIST, installed: ['plugin|superpowers:brainstorming|superpowers'] })
+  await startQuiet($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ key: 'skill:superpowers' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: '已裝 1' })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('with none of the listed skills installed, or no list to read, the section says so', async ($, on) => {
+  const { clock, setSkillList, listReads } = engine(on, { installed: ['userSettings|paper-digest'] })
+  await startQuiet($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '讀不到 skill 清單' })).toBeTruthy()
+
+  // Tried again two minutes on.
+  setSkillList(SKILL_LIST)
+  await clock.advance(2 * 60_000 + 5_000)
+  expect(listReads).toHaveLength(2)
+  expect(await ui.find({ type: 'Text', text: '讀不到 skill 清單' })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: '清單裡的 skill 都還沒安裝' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^已裝/ })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('the list is read every 15 minutes, and one that fails leaves the last one standing', SIMULATES_LONG, async ($, on) => {
+  const { clock, listReads, setSkillList } = engine(on, { skillList: SKILL_LIST, installed: INSTALLED })
+  await startQuiet($)
+  await clock.advance(5_000)
+  await clock.advance(14 * 60_000)
+  expect(listReads).toHaveLength(1)
+  setSkillList(undefined)
+  await clock.advance(60_000 + 5_000)
+  expect(listReads).toHaveLength(2)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ key: 'skill:frontend-design' })).toBeTruthy()
+
+  // The list grows by one installed here.
+  setSkillList(`${SKILL_LIST}\n## 論文\n\n| Skill |\n| --- |\n| paper-digest |\n`)
+  await clock.advance(2 * 60_000 + 5_000)
+  expect(await ui.find({ key: 'skill:paper-digest' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: '已裝 3' })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('a list another session read is used without reading it again, in the text summary too', async ($, on) => {
+  const { clock, listReads } = engine(on, {
+    isPlaced: false,
+    installed: INSTALLED,
+    records: {
+      'skills:names': {
+        from: 'https://raw.githubusercontent.com/yenlin1278/public/main/skill_list.md',
+        skills: ['frontend-design', 'ui-ux-pro-max-skill', 'graphify'],
+        readAt: NOW - 60_000,
+        retryAt: NOW + 14 * 60_000,
+      },
+    },
+  })
+  await $.session.start({ cwd: 'C:/work/mod', surface: 'desktop', isInteractive: true })
+  await clock.advance(5_000)
+  const ran = await $.command.run(RUN)
+  expect(ran.text).toContain('\n\nSkill\n- frontend-design\n- ui-ux-pro-max-skill\n')
+  expect(listReads).toHaveLength(0)
+})
+
+test('with no address set there is no Skill section', { options: { skillList: '' } }, async ($, on) => {
+  const { clock, listReads } = engine(on, { skillList: SKILL_LIST, installed: INSTALLED })
+  await startQuiet($)
+  await clock.advance(5_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ key: 'skills' })).toBeFalsy()
+  expect(listReads).toHaveLength(0)
+  await ui.unmount()
 })
 
 // ---------------------------------------------------------------- sessions elsewhere
@@ -1771,22 +1939,64 @@ test('an offline session elsewhere can be hidden, and stays hidden until it runs
   await ui.unmount()
 })
 
-test('a hidden session elsewhere that a listing leaves out is forgotten', async ($, on) => {
-  const { clock, setListing } = engine(on, { listing: remoteOn('idle', 'busy') })
+test('a hidden session elsewhere stays hidden when a listing misses it for once', async ($, on) => {
+  const { clock, setListing } = engine(on, { listing: remoteOn('idle', 'offline') })
   await startQuiet($)
   await clock.advance(5_000)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'hide:session_cloud1' })
+  await ui.press({ key: 'hide:session_rc1' })
 
-  // Gone from the next listing, then back, idle as before: listed, not hidden.
-  const without = remoteOn('idle', 'busy')
-  without.sections[0]!.rows = without.sections[0]!.rows.filter(r => r.id !== 'session_cloud1')
+  // One listing comes back with neither, the next with both, as before.
+  const without = remoteOn()
+  without.sections[0]!.rows = without.sections[0]!.rows.filter(r => !/^session_(cloud1|rc1)$/.test(r.id))
   setListing(without)
   await clock.advance(36_000)
-  setListing(remoteOn('idle', 'busy'))
+  setListing(remoteOn('idle', 'offline'))
   await clock.advance(30_000)
   await $.command.run(RUN)
+  expect(await ui.find({ type: 'Text', text: 'plan the paper' })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: 'Chat on desktop-a1b2c3' })).toBeFalsy()
+  expect((await ui.find({ key: 'hidden-list' }))?.text).toBe('已隱藏 (2)')
+
+  // Missed again, and back at work: on the list.
+  setListing(without)
+  await clock.advance(30_000)
+  setListing(remoteOn('busy', 'offline'))
+  await clock.advance(36_000)
+  await $.command.run(RUN)
   expect(await ui.find({ type: 'Text', text: 'plan the paper' })).toBeTruthy()
-  expect((await ui.find({ key: 'hidden-list' }))?.text).toBe('已隱藏 (0)')
+  expect((await ui.find({ key: 'hidden-list' }))?.text).toBe('已隱藏 (1)')
+  await ui.unmount()
+})
+
+test('a hidden session elsewhere that no listing had for a day is forgotten', async ($, on) => {
+  const HOUR = 60 * 60_000
+  const gone = { kind: 'cloud', status: 'idle', since: 0 }
+  const { clock, setListing } = engine(on, {
+    listing: { listing: '', sections: [] },
+    records: {
+      'pref:hidden-at': { session_cloud1: NOW - 30 * HOUR, session_rc1: NOW - 30 * HOUR },
+      'remote:sessions': {
+        sessions: [],
+        missing: [
+          { ...gone, id: 'session_cloud1', name: 'plan the paper', missingSince: NOW - 25 * HOUR },
+          { ...gone, id: 'session_rc1', name: 'Chat on desktop-a1b2c3', missingSince: NOW - 23 * HOUR },
+        ],
+        readAt: NOW - 40_000,
+        retryAt: NOW - 10_000,
+      },
+    },
+  })
+  await startQuiet($)
+  await clock.advance(11_000)
+  setListing(remoteOn('idle', 'offline'))
+  await clock.advance(36_000)
+  await $.command.run(RUN)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // The one a day gone is listed anew; the other is hidden still.
+  expect(await ui.find({ type: 'Text', text: 'plan the paper' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: 'Chat on desktop-a1b2c3' })).toBeFalsy()
+  expect((await ui.find({ key: 'hidden-list' }))?.text).toBe('已隱藏 (1)')
   await ui.unmount()
 })

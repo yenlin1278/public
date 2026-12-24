@@ -4,6 +4,7 @@ import { beat, beatNow, markEnded, tick } from './heartbeat'
 import { trackLimit } from './limit'
 import { resetNotices, setLabel, setNotify } from './notify'
 import { trackQuota } from './quota'
+import { setSkillList } from './skills'
 import {
   TICK_MS,
   editLocal,
@@ -11,6 +12,7 @@ import {
   readQuota,
   readRemote,
   readSeen,
+  readSkills,
   readSnapshot,
   writeShowHidden,
 } from './state'
@@ -27,6 +29,7 @@ import { PANE, TITLE, drawPane, isPaneFull, summaryText } from './view'
 //   limit.ts      noticing a turn the usage limit stopped
 //   quota.ts      the Claude and agy quota the pane's quota section shows
 //   remote.ts     the cloud and other computers' sessions, as ListAgents lists them
+//   skills.ts     the person's listed skills that are installed here
 //   notify.ts     telling Discord when this session wants the person
 //   view.tsx      drawing the pane
 //   util.ts       small helpers
@@ -39,6 +42,7 @@ let timer: { cancel: () => void } | undefined
 export const register: Register = (on, options) => {
   setNotify(options?.discordNotify !== false)
   setLabel(typeof options?.discordLabel === 'string' ? options.discordLabel : '')
+  setSkillList(typeof options?.skillList === 'string' ? options.skillList : '')
 
   on('session.start', async ($, e, next) => {
     // A new conversation tells Discord nothing from before it.
@@ -86,6 +90,7 @@ export const register: Register = (on, options) => {
       await readSeen($),
       await readQuota($),
       await readRemote($),
+      await readSkills($),
     )
 
     return { text: `${text}\n(這個介面無法顯示面板)`, isTextDisplayOnly: true as const }
@@ -110,9 +115,11 @@ export const register: Register = (on, options) => {
         turnStartedAt: l.status === 'idle' && e.status === 'busy' ? now : l.turnStartedAt,
       }
     })
+    // The beat asks the engine for the state: only once this one stands.
+    const out = await next(e)
     void beat($)
 
-    return next(e)
+    return out
   })
 
   on('session.end', async ($, e, next) => {

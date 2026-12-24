@@ -1,7 +1,7 @@
 {
   "name": "session-monitor",
-  "version": "0.4.3",
-  "description": "A pane listing every live Claude Code session on this machine, its state, and its background shells and subagents, plus the cloud and other computers' sessions while Remote Control is on",
+  "version": "0.5.0",
+  "description": "A pane listing every live Claude Code session on this machine, its state, and its background shells and subagents, plus the cloud and other computers' sessions while Remote Control is on, the accounts' quota, and the skills from your own list that are installed",
   "types": "./types/index.d.ts",
   "userConfig": {
     "discordNotify": {
@@ -15,6 +15,12 @@
       "title": "Discord 通知的電腦標籤",
       "description": "標在每則 Discord 通知前面的電腦名稱，例如「電腦B」，好分辨是哪台電腦發的。空白就不標。",
       "default": ""
+    },
+    "skillList": {
+      "type": "string",
+      "title": "Skill 清單的網址",
+      "description": "面板的 Skill 區塊讀這份 Markdown 清單（公開的 https 網址，GitHub 檔案頁面也可以），列出其中已經安裝的。空白就不顯示這個區塊。",
+      "default": "https://github.com/yenlin1278/public/blob/main/skill_list.md"
     }
   }
 }
