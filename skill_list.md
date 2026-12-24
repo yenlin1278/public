@@ -33,3 +33,9 @@
 | Skill | 作者 | 功能 |
 | --- | --- | --- |
 | caveman | JuliusBrussee | 讓 agent 用最精簡的句子回答，程式碼與指令保持原樣；完整安裝另含本機 proxy，會先壓縮 log、diff、文件等內容再交給模型 |
+
+## 開發流程
+
+| Skill | 作者 | 功能 |
+| --- | --- | --- |
+| superpowers | obra | 一整套開發流程的 skill 合集：先釐清需求與設計，再寫實作計畫，用 TDD 和 subagent 分工完成，並包含除錯與 code review |
