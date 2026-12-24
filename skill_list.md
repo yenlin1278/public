@@ -27,3 +27,9 @@
 | Skill | 作者 | 功能 |
 | --- | --- | --- |
 | humanizer | blader | 改寫有 AI 味的英文文章，去掉常見的 AI 寫作痕跡並保留原意，也可以附上自己的文章讓它模仿語氣 |
+
+## 節省 Token
+
+| Skill | 作者 | 功能 |
+| --- | --- | --- |
+| caveman | JuliusBrussee | 讓 agent 用最精簡的句子回答，程式碼與指令保持原樣；完整安裝另含本機 proxy，會先壓縮 log、diff、文件等內容再交給模型 |
