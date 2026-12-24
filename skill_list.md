@@ -14,6 +14,7 @@
 | --- | --- | --- |
 | frontend-design | Anthropic | 做 UI 時的視覺設計指引，涵蓋美術方向、字體與配色，避免千篇一律的模板感 |
 | ui-ux-pro-max-skill | nextlevelbuilder | 依產品類型從內建資料庫挑選風格、配色、字體與版面，產生整套設計系統，並附上該避免的做法和交付前檢查清單 |
+| diagram-design | cathrynlavery | 用一句話描述就能畫出架構圖、流程圖、時序圖等 54 種圖，輸出成單一 HTML 檔（內含 SVG），並可套用自己網站的配色與字體 |
 
 ## 知識整理
 
