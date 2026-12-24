@@ -8,6 +8,7 @@ import type {
   RemoteReading,
   RemoteSession,
   SessionRecord,
+  SkillSection,
   Snapshot,
 } from '../types'
 import { beat, editHidden, markRead } from './heartbeat'
@@ -20,6 +21,7 @@ import {
   readHidden,
   readQuota,
   readRemote,
+  readSkills,
   readSeen,
   readShowHidden,
   readSnapshot,
@@ -181,6 +183,8 @@ function updatedText(updatedAt: number): string {
  */
 const AGENT_TITLE = 'Agent'
 const COMPUTE_TITLE = '算力'
+/** The section of the person's listed skills. */
+const SKILL_TITLE = 'Skill'
 
 /** The Colab row's dot: Colab's amber, apart from Claude's orange and agy's blue. */
 const COLAB_COLOR = '#f9ab00'
@@ -397,6 +401,18 @@ function jobsOf(r: Row, now: number) {
   ]
 }
 
+/** What the Skill section says in place of skills, where there are none to show. */
+function skillsNote(skills: SkillSection): string {
+  if (skills.state === 'failed') return '讀不到 skill 清單'
+  return skills.state === 'read' && skills.names.length === 0 ? '清單裡的 skill 都還沒安裝' : ''
+}
+
+/** The Skill section as text; '' while the list is unread. */
+function skillsText(skills: SkillSection): string {
+  if (skills.state === 'unread') return ''
+  return [SKILL_TITLE, skillsNote(skills), ...skills.names.map(n => `- ${n}`)].filter(Boolean).join('\n')
+}
+
 /** The pane's picture as plain text, for a surface that has no panes. */
 export function summaryText(
   snap: Snapshot,
@@ -404,6 +420,7 @@ export function summaryText(
   seen: Readonly<Record<string, number>>,
   quota: Quota = {},
   remote: RemoteReading = { sessions: [], readAt: 0, retryAt: 0 },
+  skills: SkillSection = { state: 'unread', names: [] },
 ): string {
   const q = quotaRowsOf(quota, snap.now, false)
   const updated = updatedText(q.updatedAt)
@@ -419,6 +436,7 @@ export function summaryText(
     sessionsText(snap, hiddenIds, seen, far.waiting.length),
     remoteText(far, snap.now),
     quotaLines.join('\n'),
+    skillsText(skills),
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -714,6 +732,7 @@ export function drawPane(on: On): void {
     const left = await readCountdown($)
     const isDiscordOn = await readDiscordOn($)
     const held = await readQuota($)
+    const skills = await readSkills($)
     const quota = quotaRowsOf(held, snap.now, true)
     const updated = updatedText(quota.updatedAt)
     const colab = colabRowOf(held.colab)
@@ -915,6 +934,26 @@ export function drawPane(on: On): void {
             </Box>
           ) : null}
         </Box>
+        {/* Below the compute units: the person's listed skills installed here.
+            Not there until the list is read. */}
+        {skills.state === 'unread' ? null : (
+          <Box key="skills" flexDirection="column" rowGap="sm">
+            <Box flexDirection="row" justifyContent="space-between" columnGap={1}>
+              <Text dimColor weight="semibold">
+                {SKILL_TITLE}
+              </Text>
+              {skills.names.length > 0 ? <Text dimColor>已裝 {skills.names.length}</Text> : null}
+            </Box>
+            {skillsNote(skills) ? <Text dimColor>{skillsNote(skills)}</Text> : null}
+            {skills.names.map(name => (
+              <Box key={`skill:${name}`}>
+                <Text wrap="truncate-end">
+                  <Text color="success">●</Text> {name}
+                </Text>
+              </Box>
+            ))}
+          </Box>
+        )}
       </Box>
     )
   })

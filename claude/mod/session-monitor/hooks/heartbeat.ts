@@ -25,6 +25,7 @@ import {
 import { isDiscordOn, noticesOf, sendNotice } from './notify'
 import { syncQuota } from './quota'
 import { isRemoteActive, remoteReadingOf, syncRemote } from './remote'
+import { syncSkills } from './skills'
 import { sessionTitle } from './title'
 import { clip, field, isArtifactWatch, num, str } from './util'
 
@@ -150,6 +151,9 @@ async function beatOnce($: Engine): Promise<void> {
   await syncQuota($, now).catch(() => undefined)
   // The cloud and other computers' sessions; a miss leaves what the last listing found.
   await syncRemote($, now).catch(() => undefined)
+  // The Skill section, which no state waits on: the next beat need not wait for
+  // it either. A miss leaves what it last showed.
+  void syncSkills($, now).catch(() => undefined)
 }
 
 /** Every live record in the store. Ended and long-silent ones are removed on the way. */
@@ -259,16 +263,18 @@ async function sharedHidden($: Engine): Promise<Marks> {
  * hidden: one that woke up.
  *
  * A session elsewhere counts as there while the last listing of them holds
- * it, fresh or not: one only a newer listing leaves out is gone, so a hidden
- * one stays hidden while nothing lists them. It woke up once a listing saw it
- * start to run or wait since it was hidden, or finish; its computer going
- * offline or coming back is no work of its own, and leaves it hidden.
+ * it, fresh or not, and for a day after one leaves it out, as a listing can
+ * miss some for once. So a hidden one stays hidden meanwhile. It woke up once
+ * a listing saw it start to run or wait since it was hidden, or finish; its
+ * computer going offline or coming back is no work of its own, and leaves it
+ * hidden.
  */
 function syncMarks($: Engine, sessions: readonly SessionRecord[]): Promise<void> {
   return queued(async () => {
     const byId = new Map(sessions.map(s => [s.id, s]))
+    const elsewhere = remoteReadingOf(await $.store.get(REMOTE_KEY))
     const far = new Map(
-      (remoteReadingOf(await $.store.get(REMOTE_KEY))?.sessions ?? []).map(s => [s.id, s]),
+      [...(elsewhere?.missing ?? []), ...(elsewhere?.sessions ?? [])].map(s => [s.id, s]),
     )
     const hidden = await sharedHidden($)
     const seen = marksOf(await $.store.get(SEEN_KEY))
